@@ -9,7 +9,7 @@ Constrain is a CLI tool that interviews engineers about their problem and produc
 Install the released package directly from GitHub Releases:
 
 ```bash
-python3 -m pip install "constrain[anthropic] @ https://github.com/wandercom/constrain/releases/download/v0.6.3/constrain-0.6.3-py3-none-any.whl"
+python3 -m pip install "constrain[anthropic] @ https://github.com/wandercom/constrain/releases/download/v0.6.4/constrain-0.6.4-py3-none-any.whl"
 ```
 
 For a source checkout:
@@ -34,7 +34,7 @@ constrain              # Start a new session (or resume incomplete)
 constrain new          # Always start fresh
 constrain resume       # Resume the most recent incomplete session
 constrain show         # Display artifacts from the last completed session
-constrain list         # List all sessions
+constrain list         # List all sessions with full IDs for constrain resume <id>
 constrain validate     # Validate all artifacts; non-zero exit on any boundary error
 constrain boundary verify [FILE] [--root DIR]  # Verify boundary_register.yaml (CI, no LLM)
 constrain export -f <format>   # Export skeletons for downstream tools
