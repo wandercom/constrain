@@ -590,16 +590,17 @@ def _do_list(mgr: SessionManager) -> None:
     if not sessions:
         raise click.ClickException("No sessions found. Use 'constrain' to start one.")
 
-    # Table header
-    click.echo(f"{'ID':<10} {'PHASE':<12} {'ROUNDS':<10} {'POSTURE':<10} {'UPDATED'}")
-    click.echo("-" * 65)
+    # IDs are copy/paste inputs to `constrain resume <id>`, not display prefixes.
+    id_width = max(10, max(len(s["id"]) for s in sessions))
+    click.echo(f"{'ID':<{id_width}} {'PHASE':<12} {'ROUNDS':<10} {'POSTURE':<10} {'UPDATED'}")
+    click.echo("-" * (55 + id_width))
     for s in sessions:
-        sid = s["id"][:8]
+        sid = s["id"]
         phase = s["phase"]
         rounds = s["understand_rounds"] + s["challenge_rounds"]
         posture = "***"
         updated = s["updated_at"][:19]
-        click.echo(f"{sid:<10} {phase:<12} {rounds:<10} {posture:<10} {updated}")
+        click.echo(f"{sid:<{id_width}} {phase:<12} {rounds:<10} {posture:<10} {updated}")
 
 
 @cli.command("export")
