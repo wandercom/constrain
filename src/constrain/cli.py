@@ -620,26 +620,11 @@ def cmd_export(fmt):
 
     session = mgr.load(completed[0]["id"])
 
-    # Map format → (output filename, ...)
-    _EXPORT_FILES = {
-        "baton": ["baton.yaml"],
-        "pact": ["task.md", BOUNDARY_REGISTER_FILE],
-        "arbiter": ["arbiter.yaml"],
-        "ledger": ["schema_hints.yaml"],
-    }
-
-    # Archive any existing export targets before writing
-    export_files = _EXPORT_FILES[fmt]
     cwd = Path.cwd()
-    subdir, archived = archive_artifacts(
-        cwd,
-        export_files,
-        archive_base=_archive_dir(cwd),
-        slug_source_priority=export_files,
-    )
-    if archived:
-        for orig, _dest in archived:
-            click.echo(f"Archived {orig.name} to {subdir.name}/")
+    # Render all outputs before archiving existing files. An invalid source
+    # artifact must not move the user's current export out of place.
+    exports: dict[str, str] = {}
+    flagged = []
 
     if fmt == "baton":
         if not session.component_map_yaml:
@@ -669,9 +654,7 @@ def cmd_export(fmt):
                 "protocol": edge.get("protocol"),
             })
 
-        out = cwd / "baton.yaml"
-        out.write_text(pyyaml.dump(baton, default_flow_style=False, sort_keys=False), encoding="utf-8")
-        click.echo(f"Written: {out}")
+        exports["baton.yaml"] = pyyaml.dump(baton, default_flow_style=False, sort_keys=False)
 
     elif fmt == "pact":
         if not session.prompt_md:
@@ -721,14 +704,8 @@ def cmd_export(fmt):
                 task_lines.append(f"- {f}")
             task_lines.append("")
 
-        out = cwd / "task.md"
-        out.write_text("\n".join(task_lines), encoding="utf-8")
-        click.echo(f"Written: {out}")
-        reg_out = cwd / BOUNDARY_REGISTER_FILE
-        reg_out.write_text(register_yaml, encoding="utf-8")
-        click.echo(f"Written: {reg_out}")
-        if flagged:
-            click.echo(f"  ({len(flagged)} boundary error(s); run 'constrain boundary verify')")
+        exports["task.md"] = "\n".join(task_lines)
+        exports[BOUNDARY_REGISTER_FILE] = register_yaml
 
     elif fmt == "arbiter":
         if not session.trust_policy_yaml:
@@ -747,9 +724,7 @@ def cmd_export(fmt):
             "authority_map": (tp or {}).get("authority_map", []),
             "human_gates": (tp or {}).get("human_gates", {}),
         }
-        out = cwd / "arbiter.yaml"
-        out.write_text(pyyaml.dump(arbiter, default_flow_style=False, sort_keys=False), encoding="utf-8")
-        click.echo(f"Written: {out}")
+        exports["arbiter.yaml"] = pyyaml.dump(arbiter, default_flow_style=False, sort_keys=False)
 
     elif fmt == "ledger":
         if not session.schema_hints_yaml:
@@ -766,9 +741,24 @@ def cmd_export(fmt):
             "storage_backends": (sh or {}).get("storage_backends", []),
             "field_hints": (sh or {}).get("field_hints", []),
         }
-        out = cwd / "schema_hints.yaml"
-        out.write_text(pyyaml.dump(ledger, default_flow_style=False, sort_keys=False), encoding="utf-8")
+        exports["schema_hints.yaml"] = pyyaml.dump(ledger, default_flow_style=False, sort_keys=False)
+
+    export_files = list(exports)
+    subdir, archived = archive_artifacts(
+        cwd,
+        export_files,
+        archive_base=_archive_dir(cwd),
+        slug_source_priority=export_files,
+    )
+    if archived:
+        for orig, _dest in archived:
+            click.echo(f"Archived {orig.name} to {subdir.name}/")
+    for filename, content in exports.items():
+        out = cwd / filename
+        out.write_text(content, encoding="utf-8")
         click.echo(f"Written: {out}")
+    if flagged:
+        click.echo(f"  ({len(flagged)} boundary error(s); run 'constrain boundary verify')")
 
 
 @cli.command("validate")
