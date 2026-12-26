@@ -9,7 +9,7 @@ Constrain is a CLI tool that interviews engineers about their problem and produc
 Install the released package directly from GitHub Releases:
 
 ```bash
-python3 -m pip install "constrain[anthropic] @ https://github.com/wandercom/constrain/releases/download/v0.6.1/constrain-0.6.1-py3-none-any.whl"
+python3 -m pip install "constrain[anthropic] @ https://github.com/wandercom/constrain/releases/download/v0.6.2/constrain-0.6.2-py3-none-any.whl"
 ```
 
 For a source checkout:
@@ -121,6 +121,14 @@ Generates five artifacts from the problem model and the verbatim interview trans
 - Dependency landscape, boundary conditions, success shape
 - Trust and authority model (natural language summary)
 - Component topology (natural language summary)
+
+When optional Kindex publishing is available, Constrain publishes the generated
+system briefing as a reference to `prompt.md` with its SHA-256 digest, not as a
+copy of the instructional prose. Generated constraints and components keep their
+structured payloads. These completion-generated nodes carry `artifact_origin` and
+`artifact_file` metadata (the briefing also carries `artifact_sha256`). These
+labels describe where the content came from; they do not confer human authorship
+or approval, and do not change the local artifacts or their Pact consumers.
 
 **`constraints.yaml`** -- Structured constraint set. Each constraint is a black-box boundary condition:
 
