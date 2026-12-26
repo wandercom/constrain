@@ -9,7 +9,7 @@ Constrain is a CLI tool that interviews engineers about their problem and produc
 Install the released package directly from GitHub Releases:
 
 ```bash
-python3 -m pip install "constrain[anthropic] @ https://github.com/wandercom/constrain/releases/download/v0.6.2/constrain-0.6.2-py3-none-any.whl"
+python3 -m pip install "constrain[anthropic] @ https://github.com/wandercom/constrain/releases/download/v0.6.3/constrain-0.6.3-py3-none-any.whl"
 ```
 
 For a source checkout:
@@ -49,6 +49,9 @@ constrain export --format baton    # baton.yaml skeleton from component_map.yaml
 constrain export --format arbiter  # arbiter.yaml skeleton from trust_policy.yaml
 constrain export --format ledger   # schema_hints.yaml skeleton for Ledger
 ```
+
+Export renders the requested skeleton before archiving an existing target. If
+the session artifact cannot be parsed/rendered, the current export remains in place.
 
 ### Backend Selection
 
