@@ -298,19 +298,17 @@ def _kindex_publish_artifacts(session: Session) -> None:
         published = 0
         # Publish individual constraints as constraint nodes
         if session.constraints_yaml:
-            published += kindex.publish_constraints(session.constraints_yaml)
+            published += kindex.publish_constraints(session.constraints_yaml, generated=True)
         # Publish components from component_map
         if session.component_map_yaml:
-            published += kindex.publish_components(session.component_map_yaml)
-        # Publish system description as a concept
+            published += kindex.publish_components(session.component_map_yaml, generated=True)
+        # Retain the briefing in prompt.md; publish only its generated-artifact reference.
         if session.problem_model.system_description:
-            kindex.publish_node(
-                title=f"System: {session.problem_model.system_description}",
-                content=session.prompt_md[:2000] if session.prompt_md else "",
-                node_type="concept",
-                tags=["constrain", "system"],
+            node_id = kindex.publish_system_briefing(
+                session.problem_model.system_description, session.prompt_md or ""
             )
-            published += 1
+            if node_id is not None:
+                published += 1
         if published:
             click.echo(f"\nPublished {published} item(s) to kindex.")
     except Exception as e:

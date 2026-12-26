@@ -15,6 +15,7 @@ Usage from constrain::
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import shutil
@@ -128,7 +129,32 @@ def publish_node(
         return None
 
 
-def publish_constraints(constraints_yaml: str, tags: list[str] | None = None) -> int:
+def _generated_artifact_metadata(filename: str) -> dict[str, str]:
+    """Descriptive provenance only; never a human assertion or authority grant."""
+    return {"artifact_origin": "constrain-generated", "artifact_file": filename}
+
+
+def publish_system_briefing(system_description: str, prompt_md: str) -> str | None:
+    """Publish a generated briefing reference, not its instructional prose."""
+    metadata = _generated_artifact_metadata("prompt.md")
+    if prompt_md:
+        digest = hashlib.sha256(prompt_md.encode("utf-8")).hexdigest()
+        metadata["artifact_sha256"] = digest
+        content = f"Constrain-generated system briefing: prompt.md (SHA-256: {digest})."
+    else:
+        content = "Constrain-generated system description; no briefing content available."
+    return publish_node(
+        title=f"System: {system_description}",
+        content=content,
+        node_type="concept",
+        tags=["constrain", "system"],
+        extra=metadata,
+    )
+
+
+def publish_constraints(
+    constraints_yaml: str, tags: list[str] | None = None, *, generated: bool = False
+) -> int:
     """Parse constraints.yaml and publish each constraint as a node.
 
     Returns number of constraints published.
@@ -164,20 +190,24 @@ def publish_constraints(constraints_yaml: str, tags: list[str] | None = None) ->
                 node_tags.append(tier.lower())
             for comp in c.get("affected_components", []):
                 node_tags.append(comp)
-            publish_node(
+            node_id = publish_node(
                 title=f"Constraint {cid}: {boundary} — {condition}",
                 content=content,
                 node_type="constraint",
                 tags=node_tags,
+                extra=_generated_artifact_metadata("constraints.yaml") if generated else None,
             )
-            count += 1
+            if node_id is not None:
+                count += 1
         return count
     except Exception as e:
         logger.debug("Kindex constraint publish failed: %s", e)
         return 0
 
 
-def publish_components(component_map_yaml: str, tags: list[str] | None = None) -> int:
+def publish_components(
+    component_map_yaml: str, tags: list[str] | None = None, *, generated: bool = False
+) -> int:
     """Parse component_map.yaml and publish each component."""
     if not is_available() or not component_map_yaml.strip():
         return 0
@@ -196,13 +226,15 @@ def publish_components(component_map_yaml: str, tags: list[str] | None = None) -
             ctype = comp.get("type", "")
             deps = comp.get("dependencies", [])
             content = f"Type: {ctype}\nDescription: {desc}\nDependencies: {', '.join(deps)}"
-            publish_node(
+            node_id = publish_node(
                 title=f"Component: {name}",
                 content=content,
                 node_type="concept",
                 tags=list(tags or []) + [name],
+                extra=_generated_artifact_metadata("component_map.yaml") if generated else None,
             )
-            count += 1
+            if node_id is not None:
+                count += 1
         return count
     except Exception as e:
         logger.debug("Kindex component publish failed: %s", e)
