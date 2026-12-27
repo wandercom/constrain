@@ -68,3 +68,32 @@ def test_actual_cli_shared_writes_serialize(tmp_path):
         check=True,
     )
     assert json.loads(result.stdout)["groups"] == [["a"], ["c"]]
+
+
+def test_cli_duplicate_yaml_mapping_keys_refuse(tmp_path):
+    component_map = tmp_path / "components.yaml"
+    proposed = tmp_path / "proposed.yaml"
+    component_map.write_text("components:\n- id: a\n  dependencies: []\n")
+    src = Path(__file__).parents[1] / "src"
+    variants = [
+        "tasks: []\ntasks: []\n",
+        "tasks:\n- id: x\n  components: [a]\n  writes: [first]\n  writes: [second]\n  depends_on: []\n",
+    ]
+    for value in variants:
+        proposed.write_text(value)
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "constrain.work_groups",
+                str(component_map),
+                str(proposed),
+            ],
+            env={**os.environ, "PYTHONPATH": str(src)},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == 65
+        assert result.stdout == ""
+        assert "first" not in result.stderr and "second" not in result.stderr

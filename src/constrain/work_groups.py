@@ -11,6 +11,20 @@ from typing import Any
 import yaml
 
 
+class _UniqueMappingLoader(yaml.SafeLoader):
+    """Reject ambiguous mapping declarations before interpreting the plan."""
+
+    def construct_mapping(self, node, deep=False):
+        self.flatten_mapping(node)
+        result = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in result:
+                raise ValueError("duplicate mapping key")
+            result[key] = self.construct_object(value_node, deep=deep)
+        return result
+
+
 def _id(value: Any) -> bool:
     return (
         isinstance(value, str)
@@ -132,7 +146,7 @@ def main() -> int:
                 data = stream.read(256 * 1024 + 1)
                 if len(data) > 256 * 1024:
                     raise ValueError("document too large")
-                values.append(yaml.safe_load(data))
+                values.append(yaml.load(data, Loader=_UniqueMappingLoader))
         print(json.dumps(plan(*values), sort_keys=True))
     except (OSError, ValueError, yaml.YAMLError, TypeError):
         print("constrain work-groups: declarations unavailable", file=sys.stderr)
