@@ -282,3 +282,5 @@ must be declared consistently by the planner. This is an advisory proposed
 sequence, not a claim that prerequisites have actually completed, a reservation,
 a schedule, a scope grant, or permission to execute. Incomplete declarations
 are refused. No runtime, provider, or repository work is executed.
+
+See the [fabricated cross-repository example](examples/advisory-cross-repo/README.md) for caller-supplied multi-repo topology and declared shared-resource conflicts.

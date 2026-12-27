@@ -1,0 +1,14 @@
+# Fabricated components and owners, not actual team assignments.
+components:
+  - id: repo-a:ui
+    owner: fixture-team-ui
+    dependencies: []
+  - id: repo-a:api
+    owner: fixture-team-api
+    dependencies: []
+  - id: repo-b:docs
+    owner: fixture-team-docs
+    dependencies: []
+  - id: repo-b:package
+    owner: fixture-team-release
+    dependencies: [repo-b:docs]
