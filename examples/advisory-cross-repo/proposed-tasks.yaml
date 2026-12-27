@@ -1,0 +1,25 @@
+tasks:
+  - id: repo-a:ui-copy
+    components: [repo-a:ui]
+    writes: [repo-a:ui-files]
+    depends_on: []
+  - id: repo-a:api-tests
+    components: [repo-a:api]
+    writes: [repo-a:api-files]
+    depends_on: []
+  - id: repo-b:docs
+    components: [repo-b:docs]
+    writes: [repo-b:docs-files]
+    depends_on: []
+  - id: repo-b:package
+    components: [repo-b:package]
+    writes: [shared:release-manifest]
+    depends_on: [repo-b:docs]
+  - id: repo-a:package-metadata
+    components: [repo-a:api]
+    writes: [shared:release-manifest]
+    depends_on: [repo-a:api-tests]
+  - id: repo-b:unknown-component
+    components: [repo-b:unmapped]
+    writes: [repo-b:unmapped-files]
+    depends_on: []
