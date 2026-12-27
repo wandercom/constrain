@@ -255,3 +255,30 @@ Interview model updates can retract superseded items using
 `"remove": {"assumptions": ["old assumption"], "boundary_register": ["obsolete-id"]}`.
 Retractions are applied before additions. Boundary removals use IDs; other list
 fields use exact existing values. Record the reason in the model's history.
+
+### Advisory parallel work groups
+
+From an accepted source checkout, run
+`python -m constrain.work_groups component_map.yaml proposed-tasks.yaml`.
+The proposed file is explicit metadata, for example:
+
+```yaml
+tasks:
+  - id: component-docs
+    components: [posture]
+    writes: [posture-docs]
+    depends_on: []
+  - id: model-test
+    components: [models]
+    writes: [model-tests]
+    depends_on: []
+```
+
+The report gives ordered groups of declared nonconflicting tasks, plus held
+tasks with unknown components or unresolved prerequisites. Tasks in the same
+group must not share a component, an explicitly declared write-resource ID, or
+a transitive component dependency on one another. Shared write-resource IDs
+must be declared consistently by the planner. This is an advisory proposed
+sequence, not a claim that prerequisites have actually completed, a reservation,
+a schedule, a scope grant, or permission to execute. Incomplete declarations
+are refused. No runtime, provider, or repository work is executed.
