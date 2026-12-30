@@ -520,7 +520,9 @@ def cmd_resume(session_id):
     ensure_api_key()
     mgr = SessionManager(Path.cwd())
 
-    if session_id:
+    if session_id == "":
+        raise click.ClickException("Session '' not found.")
+    if session_id is not None:
         try:
             session = mgr.load(session_id)
         except FileNotFoundError:
