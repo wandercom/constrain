@@ -1,7 +1,6 @@
 """Overlapping saves must publish only the transcript of the committing writer."""
 
 import json
-import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from random import Random
@@ -35,7 +34,11 @@ def _transcript(reverse: bool) -> Session:
         created_at=STAMP,
         conversation=[
             Message(role="user", content=request, timestamp=STAMP),
-            Message(role="assistant", content="Keep the aisle clear.\nLabel both displays.", timestamp=STAMP),
+            Message(
+                role="assistant",
+                content="Keep the aisle clear.\nLabel both displays.",
+                timestamp=STAMP,
+            ),
         ],
     )
 
@@ -69,12 +72,12 @@ def _check_commit(manager: SessionManager, expected: Session) -> None:
 
 
 def _overlap(manager: SessionManager, first: Session, second: Session, *, fail_second: bool) -> None:
-    replace = os.replace
+    replace = Path.replace
     first_staged = Event()
     second_staged = Event()
     release_second = Event()
 
-    def ordered_replace(source, target) -> None:
+    def ordered_replace(source: Path, target: Path) -> Path:
         if not first_staged.is_set():
             first_staged.set()
             assert second_staged.wait(5), "second save did not stage"
@@ -83,10 +86,9 @@ def _overlap(manager: SessionManager, first: Session, second: Session, *, fail_s
             assert release_second.wait(5), "first save did not finish"
             if fail_second:
                 raise OSError("mock replacement failure")
-        replace(source, target)
+        return replace(source, target)
 
-    # Path.replace delegates to os.replace. Gate publication without assuming temp names.
-    with patch.object(os, "replace", ordered_replace), ThreadPoolExecutor(max_workers=2) as pool:
+    with patch.object(Path, "replace", ordered_replace), ThreadPoolExecutor(max_workers=2) as pool:
         earlier = pool.submit(manager.save, first)
         try:
             assert first_staged.wait(5), "first save did not stage"
