@@ -1,6 +1,8 @@
 """Ledger exports must preserve validated revisions and every preceding hint file."""
 
 from collections import Counter
+from datetime import datetime, timedelta
+from itertools import count
 from pathlib import Path
 from random import Random
 from time import monotonic
@@ -125,7 +127,11 @@ def _export(runner: CliRunner, root: Path, mode: str, expected: dict | None) -> 
     assert yaml.safe_load(target.read_bytes()) == expected
 
 
-def _run(root: Path, actions: list[str]) -> list[str]:
+@patch("constrain.models.datetime")
+def _run(root: Path, actions: list[str], clock) -> list[str]:
+    # Session listings and exports use updated_at to determine save order.
+    ticks = count()
+    clock.now.side_effect = lambda tz: datetime(2025, 1, 1, tzinfo=tz) + timedelta(seconds=next(ticks))
     (root / ".gitignore").write_text(".constrain/\n", encoding="utf-8")
     manager = SessionManager(root)
     target = root / TARGET
@@ -212,6 +218,18 @@ def test_no_completed_session_preserves_edit(project):
 
 def test_unfinished_revision_keeps_last_completion(project):
     assert not _run(project, ["save", "edit", "unfinished", "export"])
+
+
+@pytest.mark.parametrize("seconds", [-1, 1])
+def test_sequence_order_is_independent_of_wall_clock(project, seconds):
+    class Adjusted(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            saved = (project / ".constrain" / "sessions" / "run-1.json").exists()
+            return cls(2025, 1, 1, tzinfo=tz) + timedelta(seconds=seconds if saved else 0)
+
+    with patch("constrain.models.datetime", Adjusted):
+        assert not _run(project, ["save", "edit", "unfinished", "export"])
 
 
 def test_interrupted_write_preserves_edit_and_history(project):
