@@ -115,6 +115,7 @@ class Interview:
         self.calls = [0, 0]
         self.config: tuple[int, ...] | None = None
         self.replies: list[str] = []
+        self.turns: list[tuple[str, str]] = []
 
     def run(self, session: Session, mgr: SessionManager, config: EngineConfig, **kwargs) -> None:
         self.config = _limits(config)
@@ -129,6 +130,11 @@ class Interview:
         ready = self.calls[i] >= self.action.ready[i]
         data = json.dumps({"ready_to_proceed": ready})
         reply = f"{self.session.phase.value} reply {self.calls[i]}\n```json\n{data}\n```"
+        if not self.turns or self.turns[-1][0] == "assistant":
+            # The engine supplies the opening user message for each new phase.
+            assert messages[-1]["role"] == "user"
+            self.turns.append(("user", messages[-1]["content"]))
+        self.turns.append(("assistant", reply))
         self.replies.append(reply)
         return reply
 
@@ -141,7 +147,9 @@ class Interview:
                 raise KeyboardInterrupt
             if self.action.kind == "eof":
                 raise EOFError
-        return "Continue"
+        answer = f"Continue {self.session.phase.value} after round {self.session.round}"
+        self.turns.append(("user", answer))
+        return answer
 
 
 def parallel(action: Action) -> None:
@@ -229,6 +237,8 @@ def _interview(action: Action, prior: Session | None) -> Session:
         assert saved.id == prior.id
         assert saved.conversation[: len(prior.conversation)] == prior.conversation
 
+    new_turns = saved.conversation[len(prior.conversation) if prior else 0 :]
+    assert [(m.role, m.content) for m in new_turns] == trial.turns
     replies = [m.content for m in saved.conversation if m.role == "assistant"]
     assert replies[prior.round if prior else 0 :] == trial.replies
     before = (prior.understand_rounds, prior.challenge_rounds) if prior else (0, 0)
@@ -246,6 +256,20 @@ def _interview(action: Action, prior: Session | None) -> Session:
         assert counts[i] == target == before[i] + trial.calls[i], (phase, target, counts)
     assert saved.phase == end
     return saved
+
+
+def test_challenge_interrupt_and_resume(tmp_path: Path) -> None:
+    with chdir(tmp_path):
+        prior = _interview(Action("interrupt", (2, 4, 2, 4), ready=(99, 99), target=1), None)
+        assert prior.phase == Phase.challenge
+        _interview(Action("resume", values=(2, 4, 2, 4)), prior)
+
+
+@pytest.mark.parametrize("limits", [(0, 0, 2, 2), (2, 2, 0, 0), (2, 2, 2, 2)])
+def test_equal_cli_bounds(tmp_path: Path, limits: tuple[int, ...]) -> None:
+    with chdir(tmp_path):
+        saved = _interview(Action("equal", flags=limits), None)
+    assert (saved.understand_rounds, saved.challenge_rounds) == (limits[1], limits[3])
 
 
 @pytest.mark.parametrize("seed", range(10))
