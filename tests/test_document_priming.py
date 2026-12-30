@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
-from threading import Barrier
+from threading import Barrier, BrokenBarrierError
 from time import monotonic
 
 import pytest
@@ -69,7 +69,7 @@ class _Script:
     def complete(self, system: str, messages: list[dict], max_tokens: int | None = None) -> str:
         self.calls.append(system)
         if self.barrier:
-            self.barrier.wait(timeout=5)
+            self.barrier.wait()
         update = next(self.answers)
         if update is None:
             raise KeyboardInterrupt
@@ -126,7 +126,12 @@ class _Run:
     def batch(self, *names: str, barrier: Barrier | None = None) -> None:
         paths, updates = zip(*(self.docs[name] for name in names))
         script = _Script(updates, barrier)
-        assert self.engine(script).prime_interactive(list(paths)) == len(names)
+        try:
+            assert self.engine(script).prime_interactive(list(paths)) == len(names)
+        finally:
+            # Release the other worker if priming ended before reaching the backend.
+            if barrier and not script.calls:
+                barrier.abort()
         assert len(script.calls) == len(names)
         for name, system, path in zip(names, script.calls, paths):
             assert system.endswith(path.read_text())
@@ -299,6 +304,24 @@ def test_malformed_entry(tmp_path: Path) -> None:
     run = _Run(tmp_path / "project")
     for action in ("define", "malformed", "repeat", "reload"):
         assert not run.step(action)
+
+
+@pytest.mark.parametrize("delay", [0, 6])
+def test_parallel_worker_delay(tmp_path: Path, delay: int) -> None:
+    class SimulatedBarrier(Barrier):
+        arrivals = 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.arrivals += 1
+            if timeout is not None and delay > timeout:
+                raise BrokenBarrierError
+            return 0
+
+    run = _Run(tmp_path / "project")
+    barrier = SimulatedBarrier(2)
+    run.prime("match", barrier)
+    assert barrier.arrivals == 1
+    assert not run.check()
 
 
 def test_document_sequences(tmp_path: Path) -> None:
