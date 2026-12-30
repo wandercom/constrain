@@ -110,7 +110,7 @@ def _resolve_int(cli_val: int | None, env_var: str, default: int) -> int:
     if cli_val is not None:
         return cli_val
     env = os.environ.get(env_var)
-    if env:
+    if env is not None:
         try:
             v = int(env)
             if v < 1:
@@ -152,6 +152,10 @@ def resolve_config(
         challenge_min=_resolve_int(min_challenge, "CONSTRAIN_MIN_CHALLENGE", 2),
         challenge_max=_resolve_int(max_challenge, "CONSTRAIN_MAX_CHALLENGE", 10),
     )
+    if cfg.understand_max < 0:
+        raise click.ClickException("max-understand cannot be negative.")
+    if cfg.challenge_max < 0:
+        raise click.ClickException("max-challenge cannot be negative.")
     if cfg.understand_min > cfg.understand_max:
         raise click.ClickException(
             f"min-understand ({cfg.understand_min}) cannot exceed max-understand ({cfg.understand_max})."
