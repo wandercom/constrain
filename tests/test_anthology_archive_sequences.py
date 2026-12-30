@@ -1,6 +1,7 @@
 """An interrupted move must preserve the anthology and its last complete edition."""
 
 from collections.abc import Iterator
+from itertools import count
 from pathlib import Path
 from random import Random
 from unittest.mock import Mock, patch
@@ -19,6 +20,14 @@ from constrain.session import SessionManager
 from constrain.synthesizer import write_artifacts
 
 FILES = ["prompt.md", "constraints.yaml"]
+
+
+@pytest.fixture
+def anthology_metadata() -> Iterator[None]:
+    # Distinct strings keep field swaps visible without consulting the clock.
+    with patch("constrain.models.datetime") as clock:
+        clock.now.return_value.isoformat.side_effect = (f"marker-{i}" for i in count())
+        yield
 
 
 def _interview(manager: SessionManager, session: Session, answers: list[str]) -> None:
@@ -123,6 +132,20 @@ def test_archive_listing_survives_interruption(tmp_path: Path, reverse_after_sna
         assert list_archived_sessions(archive) == listing
 
 
+@pytest.mark.usefixtures("anthology_metadata")
+def test_anthology_resume_uses_stable_metadata(tmp_path: Path) -> None:
+    manager = SessionManager(tmp_path)
+    session = manager.create(Posture.collaborator)
+    chapters = ['## Echo\n\n"At the pier,\nthe tide returned."']
+    _interview(manager, session, chapters)
+    resumed = _save_and_resume(manager, session, chapters)
+    assert resumed.prompt_md == "# Anthology\n\n" + chapters[0]
+    assert resumed.created_at == "marker-0"
+    assert resumed.updated_at.startswith("marker-")
+    assert all(message.timestamp.startswith("marker-") for message in resumed.conversation)
+
+
+@pytest.mark.usefixtures("anthology_metadata")
 @pytest.mark.parametrize("seed", range(10))
 def test_anthology_archive_sequence(tmp_path: Path, seed: int) -> None:
     rng = Random(seed)
