@@ -297,7 +297,7 @@ class ProblemModel(BaseModel):
                 for item in items:
                     if isinstance(item, str) and item not in current:
                         current.append(item)
-                    elif isinstance(item, dict):
+                    elif isinstance(item, dict) and key != "acceptance_criteria":
                         current.append(item)
 
     def _apply_boundary_update(self, value: object) -> list[str]:
