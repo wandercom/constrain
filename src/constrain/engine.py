@@ -440,13 +440,12 @@ class ConversationEngine:
         pm.apply_update(update)
         questions.extend(unverified_questions(pm.boundary_register))
 
-        # Boundary questions ("Boundary <id>: <party> (<role>) ...") are kept
-        # only while that side/counterpart is still unresolved, one per key.
-        # Plain questions are deduplicated by their full text.
+        # Only generated questions have a key distinct from their full text.
         unresolved = unresolved_question_keys(pm.boundary_register)
 
         def keep(q: str) -> bool:
-            return not q.startswith("Boundary ") or question_key(q) in unresolved
+            key = question_key(q)
+            return key == q or key in unresolved
 
         pm.open_questions[:] = [q for q in pm.open_questions if keep(q)]
         seen = {question_key(q) for q in pm.open_questions}
@@ -702,9 +701,9 @@ class ConversationEngine:
 
         Returns (display_text, model_update, ready_to_proceed).
         """
-        # Find last ```json ... ``` block
-        pattern = r"```json\s*\n(.*?)```"
-        matches = list(re.finditer(pattern, raw, re.DOTALL))
+        # A closing fence starts on its own line. Backticks inside JSON are data.
+        pattern = r"```json[ \t]*\r?\n(.*?)^[ \t]*```"
+        matches = list(re.finditer(pattern, raw, re.DOTALL | re.MULTILINE))
 
         if not matches:
             return raw.strip(), {}, False

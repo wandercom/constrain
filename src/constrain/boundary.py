@@ -590,10 +590,23 @@ def anchor_boundary_update(
     return out, questions
 
 
-def question_key(question: str) -> str:
-    """Dedup key: "Boundary <id>: <party> (<role>)" for boundary questions, else the text."""
-    if question.startswith("Boundary ") and ") " in question:
-        return question.split(") ", 1)[0] + ")"
+def question_key(question: str) -> str | tuple[str, str]:
+    """Key generated questions by side and literal, and plain questions by full text."""
+    # Failed citations and missing records ask about the same literal in different words.
+    side = re.match(
+        r'^(Boundary [\w.-]+: .+? \(\w+\)) (?:uses|value) ("(?:[^"\\]|\\.)*") '
+        r'(?:— UNVERIFIED: no record cited\.|is UNVERIFIED — )',
+        question,
+        re.DOTALL,
+    )
+    if side:
+        return side[1], side[2]
+    counterpart = re.match(
+        r"^(Boundary [\w.-]+: counterpart \([\w/]+\)) — UNVERIFIED: one-sided entry\.",
+        question,
+    )
+    if counterpart:
+        return counterpart[1], ""
     return question
 
 
@@ -632,5 +645,5 @@ def unverified_questions(entries: Iterable[BoundaryEntry]) -> list[str]:
     return qs
 
 
-def unresolved_question_keys(entries: Iterable[BoundaryEntry]) -> set[str]:
+def unresolved_question_keys(entries: Iterable[BoundaryEntry]) -> set[str | tuple[str, str]]:
     return {question_key(q) for q in unverified_questions(entries)}
