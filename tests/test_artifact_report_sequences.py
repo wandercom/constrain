@@ -1,5 +1,6 @@
 """Read-only CLI reports must agree with working files and archive directories."""
 
+import re
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import chdir
 from multiprocessing import get_context
@@ -70,12 +71,16 @@ def _check_reports(root: Path, reports: list[tuple[int, str]]) -> None:
         assert status == 0 and "constraints.yaml: valid yaml" in text, validation
     else:
         assert status != 0, validation
-        assert "constraints.yaml" in text
         assert "constraints.yaml: valid yaml" not in text and "validation passed" not in text
-        if path.exists():
-            assert any(word in text for word in ("invalid", "malformed", "parse", "syntax"))
-        else:
-            assert any(word in text for word in ("missing", "not found", "no such file"))
+        problem = (
+            r"\b(invalid|malformed|parse|syntax)\b"
+            if path.exists()
+            else r"\b(missing|not found|no such file)\b"
+        )
+        assert any(
+            re.search(r"(?<![\w.-])constraints\.yaml(?![\w.-])", line) and re.search(problem, line)
+            for line in text.splitlines()
+        ), validation
 
 
 def _apply(root: Path, action: str) -> None:
