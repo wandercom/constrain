@@ -1,0 +1,1 @@
+resource.type=cloud_run_revision
