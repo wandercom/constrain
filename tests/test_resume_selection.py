@@ -79,9 +79,8 @@ def _read_pair(root: Path, pool: ThreadPoolExecutor) -> list[Session | None]:
     ready = Barrier(2)
 
     def read() -> Session | None:
-        manager = SessionManager(root)
-        ready.wait(timeout=5)
-        return manager.find_latest_incomplete()
+        ready.wait()
+        return SessionManager(root).find_latest_incomplete()
 
     futures = [pool.submit(read) for _ in range(2)]
     return [job.result() for job in futures]
@@ -125,6 +124,26 @@ def mixed(tmp_path):
     _write(manager, saved, Action(40, "restore", 0, "synthesize"))
     _write(manager, saved, Action(41, "save", 5, "challenge"))
     return manager, saved[IDS[5]], saved[IDS[0]]
+
+
+@pytest.mark.parametrize("delay", [0, 6])
+def test_parallel_reader_delay(mixed, monkeypatch, delay):
+    manager, newer, _ = mixed
+    wait = Barrier.wait
+    arrivals = []
+
+    def wait_for_peer(self, timeout=None):
+        # Charge the simulated scheduling delay without sleeping in the suite.
+        if timeout is not None and delay > timeout:
+            self.abort()
+        index = wait(self)
+        arrivals.append(index)
+        return index
+
+    monkeypatch.setattr(Barrier, "wait", wait_for_peer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert _read_pair(manager.base_path, pool) == [newer, newer]
+    assert sorted(arrivals) == [0, 1]
 
 
 def test_latest_by_instant(mixed):
