@@ -24,6 +24,8 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import mkdtemp
 
+_STAGING_PREFIX = ".archive-"
+
 
 def slugify(text: str, max_length: int = 40) -> str:
     """Convert text to a filesystem-friendly slug."""
@@ -162,18 +164,26 @@ def archive_artifacts(
     subdir = _unique_dir(archive_base, slug)
     archived = [(path, subdir / path.name) for path in existing]
 
-    # Keep the session out of archive listings until every move succeeds.
-    staging = Path(mkdtemp(prefix=".archive-", dir=archive_base.parent))
+    # Stage on the destination filesystem and publish with one directory rename.
+    staging = Path(mkdtemp(prefix=_STAGING_PREFIX, dir=archive_base))
     moved: list[Path] = []
     try:
         for path in existing:
             path.rename(staging / path.name)
             moved.append(path)
         staging.rename(subdir)
-    except BaseException:
+    except BaseException as error:
+        # A second failure must not mask the first or prevent other restores.
         for path in reversed(moved):
-            (staging / path.name).replace(path)
-        staging.rmdir()
+            staged = staging / path.name
+            try:
+                staged.replace(path)
+            except OSError as exc:
+                error.add_note(f"Could not restore {path} from {staged}: {exc}")
+        try:
+            staging.rmdir()
+        except OSError as exc:
+            error.add_note(f"Could not remove staging directory {staging}: {exc}")
         raise
 
     return subdir, archived
@@ -187,7 +197,10 @@ def list_archived_sessions(archive_base: Path) -> list[dict[str, str | Path]]:
     """
     if not archive_base.exists():
         return []
-    dirs = [d for d in archive_base.iterdir() if d.is_dir()]
+    dirs = [
+        d for d in archive_base.iterdir()
+        if not d.name.startswith(_STAGING_PREFIX) and d.is_dir()
+    ]
     dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
     result = []
     for d in dirs:
@@ -212,7 +225,7 @@ def load_archived_artifacts(archive_base: Path, slug: str | None = None) -> dict
 
     if slug:
         subdir = archive_base / slug
-        if not subdir.is_dir():
+        if subdir.name.startswith(_STAGING_PREFIX) or not subdir.is_dir():
             return {}
     else:
         sessions = list_archived_sessions(archive_base)
