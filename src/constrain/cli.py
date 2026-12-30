@@ -651,6 +651,7 @@ def cmd_export(fmt):
                 "type": comp.get("type"),
                 "port": comp.get("port"),
                 "protocol": comp.get("protocol"),
+                **({"data_access": comp["data_access"]} if "data_access" in comp else {}),
             })
         for edge in (cm or {}).get("edges", []):
             baton["edges"].append({
