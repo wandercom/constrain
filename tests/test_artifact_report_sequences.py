@@ -120,6 +120,19 @@ def test_single_change(project: Path, action: str) -> None:
     _check_reports(project, reports)
 
 
+@pytest.mark.parametrize("action", ["delete", "truncate"])
+def test_invalid_constraints_with_empty_archive(project: Path, action: str) -> None:
+    original = _reports(project)
+    _check_reports(project, original)
+    _apply(project, "empty")
+    _apply(project, action)
+    _check_reports(project, _reports(project))
+
+    _apply(project, "restore constraints")
+    _apply(project, "restore prompt")
+    assert _reports(project) == original
+
+
 @pytest.mark.parametrize("seed", range(10))
 def test_report_sequence(project: Path, seed: int) -> None:
     actions = Random(seed).choices(ACTIONS, weights=(2, 2, 2, 3, 2, 1), k=50)
