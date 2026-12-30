@@ -21,7 +21,7 @@ FILES = (
 )
 
 
-def _reply(text: str, **update) -> str:
+def _reply(text: str, **update: object) -> str:
     data = {"ready_to_proceed": False, "problem_model_update": update}
     return f"{text}\n```json\n{json.dumps(data)}\n```"
 
@@ -39,11 +39,13 @@ def _items(system: str, heading: str) -> list[str]:
 
 
 class _Backend:
-    def __init__(self, replies):
+    def __init__(self, replies: list[str]) -> None:
         self.replies = list(replies)
-        self.contexts = []
+        self.contexts: list[tuple[list[str], list[str], list[str], list[dict]]] = []
 
-    def complete(self, system, messages):
+    def complete(
+        self, system: str, messages: list[dict], max_tokens: int | None = None
+    ) -> str:
         if self.replies:
             return self.replies.pop(0)
 
@@ -64,15 +66,21 @@ class _Backend:
 
 @pytest.mark.parametrize("seed", range(10))
 @pytest.mark.parametrize("pause", ["clean", "prompt", "display"])
-def test_retraction_sequence(tmp_path: Path, monkeypatch, seed: int, pause: str) -> None:
+def test_retraction_sequence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int, pause: str
+) -> None:
     rng = Random(seed)
     criteria = ["Look up by night", "Look up by target"]
     rng.shuffle(criteria)
     confirmations = [f"Keep both lookups for set {i}." for i in range(rng.randint(1, 4))]
     replies = [
         _reply("Which order?", assumptions=["night-first"], acceptance_criteria=criteria),
-        _reply("Order changed.", remove={"assumptions": ["night-first"]},
-               assumptions=["target-first"], history=[REASON]),
+        _reply(
+            "Order changed.",
+            remove={"assumptions": ["night-first"]},
+            assumptions=["target-first"],
+            history=[REASON],
+        ),
         *[_reply(f"Confirmed set {i}.") for i in range(len(confirmations))],
         _reply("No further challenges."),
     ]
@@ -165,13 +173,17 @@ def test_retraction_sequence(tmp_path: Path, monkeypatch, seed: int, pause: str)
     assert final.problem_model.boundary_register == []
 
     # Compare every stage against the answers, even when the checkpoint is stale.
-    actual = {"synthesis": (orders, lookups, history)}
+    actual: dict[str, tuple[list[str], list[str], list[str]] | str] = {
+        "synthesis": (orders, lookups, history),
+    }
     models["final"] = final.problem_model
     for label, model in models.items():
         actual[label] = (
             model.assumptions, model.acceptance_criteria, model.history,
         )
-    expected_values = {key: (["target-first"], criteria, [REASON]) for key in actual}
+    expected_values: dict[str, tuple[list[str], list[str], list[str]] | str] = {
+        key: (["target-first"], criteria, [REASON]) for key in actual
+    }
     for name in FILES:
         text = (out / name).read_text(encoding="utf-8")
         if name == "prompt.md":
