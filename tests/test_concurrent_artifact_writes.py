@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from random import Random
+from stat import S_IMODE
 from tempfile import TemporaryDirectory
 from threading import Event, current_thread
 from unittest import TestCase
@@ -69,6 +70,22 @@ class TestConcurrentArtifactWrites(TestCase):
         self.assertEqual(set(out.iterdir()), set(paths))
         self.assertEqual(paths[0].read_bytes(), winner)
         self.assertEqual(paths[1].read_bytes(), b"- " + winner)
+
+    def test_overwrite_preserves_private_permissions(self) -> None:
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            prompt, constraints = write_artifacts("AA", "- AA", out)
+            prompt.chmod(0o600)
+            constraints.chmod(0o640)
+
+            written = write_artifacts("BBBBBBBB", "- BBBBBBBB", out, overwrite=True)
+
+            self.assertEqual(written, [prompt, constraints])
+            self.assertEqual(set(out.iterdir()), set(written))
+            self.assertEqual(prompt.read_bytes(), b"BBBBBBBB")
+            self.assertEqual(constraints.read_bytes(), b"- BBBBBBBB")
+            self.assertEqual(S_IMODE(prompt.stat().st_mode), 0o600)
+            self.assertEqual(S_IMODE(constraints.stat().st_mode), 0o640)
 
     def test_seeded_publication(self) -> None:
         for seed in range(10):

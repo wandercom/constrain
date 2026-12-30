@@ -360,6 +360,13 @@ def write_artifacts(
             staged = Path(staging) / name
             staged.write_text(content, encoding="utf-8")
             if overwrite:
+                # Preserve access bits before publication, without copying special bits.
+                try:
+                    mode = path.stat().st_mode
+                except FileNotFoundError:
+                    pass  # New artifacts keep their default creation mode.
+                else:
+                    staged.chmod(mode & 0o777)
                 staged.replace(path)
             else:
                 path.hardlink_to(staged)
