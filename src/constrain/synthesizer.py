@@ -1,10 +1,11 @@
-"""Artifact generation: parsing LLM synthesis output and writing files."""
+"""Parse synthesis output and publish each artifact only after writing it in full."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import yaml
 
@@ -322,7 +323,8 @@ def write_artifacts(
 ) -> list[Path]:
     """Write all artifacts to output_dir.
 
-    Returns list of paths written.
+    Publication is atomic per file. Earlier files remain published if a later
+    file fails. Returns the list of paths written.
     """
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -336,7 +338,7 @@ def write_artifacts(
         "boundary_register.yaml": boundary_register_yaml,
     }
 
-    # Check for existing files
+    # Report existing conflicts up front. The hard link below handles races.
     if not overwrite:
         existing = [out / name for name in files if (out / name).exists()]
         if existing:
@@ -353,7 +355,14 @@ def write_artifacts(
         if name.endswith(".yaml") and name not in _VERBATIM_ARTIFACT_FILES:
             content = sanitize_yaml(content)
         path = out / name
-        path.write_text(content, encoding="utf-8")
+        # Stage on the same filesystem so publication is a single operation.
+        with TemporaryDirectory(dir=out) as staging:
+            staged = Path(staging) / name
+            staged.write_text(content, encoding="utf-8")
+            if overwrite:
+                staged.replace(path)
+            else:
+                path.hardlink_to(staged)
         written.append(path)
 
     return written
