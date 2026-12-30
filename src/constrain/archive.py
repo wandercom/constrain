@@ -193,7 +193,8 @@ def list_archived_sessions(archive_base: Path) -> list[dict[str, str | Path]]:
     """List all archived sessions with their slug and path.
 
     Returns a list of dicts with keys ``slug``, ``path``, and ``files``.
-    Sorted by directory modification time (newest first).
+    Sessions are newest first by directory modification time, with filenames
+    sorted alphabetically within each session.
     """
     if not archive_base.exists():
         return []
@@ -204,7 +205,7 @@ def list_archived_sessions(archive_base: Path) -> list[dict[str, str | Path]]:
     dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
     result = []
     for d in dirs:
-        files = [f.name for f in d.iterdir() if f.is_file()]
+        files = sorted(f.name for f in d.iterdir() if f.is_file())
         result.append({"slug": d.name, "path": d, "files": files})
     return result
 

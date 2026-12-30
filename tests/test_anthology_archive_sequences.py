@@ -1,5 +1,6 @@
 """An interrupted move must preserve the anthology and its last complete edition."""
 
+from collections.abc import Iterator
 from pathlib import Path
 from random import Random
 from unittest.mock import Mock, patch
@@ -92,6 +93,34 @@ def test_interrupted_first_archive_is_invisible(tmp_path: Path) -> None:
     assert list_archived_sessions(archive) == []
     assert (tmp_path / "prompt.md").read_bytes() == b"# Anthology"
     assert (tmp_path / "constraints.yaml").read_bytes() == b"constraints: []"
+
+
+@pytest.mark.parametrize("reverse_after_snapshot", [False, True])
+def test_archive_listing_survives_interruption(tmp_path: Path, reverse_after_snapshot: bool) -> None:
+    archive = tmp_path / ".constrain" / "archive"
+    write_artifacts("# Anthology", "constraints: []", tmp_path)
+    earlier, _ = archive_artifacts(tmp_path, FILES, archive)
+    assert earlier is not None
+    iterdir = Path.iterdir
+    reads = 0
+
+    def entries(path: Path) -> Iterator[Path]:
+        nonlocal reads
+        if path != earlier:
+            return iterdir(path)
+        reads += 1
+        return iter(sorted(iterdir(path), reverse=reverse_after_snapshot and reads > 3))
+
+    with patch.object(Path, "iterdir", entries):
+        assert load_archived_artifacts(archive) == {
+            "prompt.md": "# Anthology",
+            "constraints.yaml": "constraints: []",
+        }
+        listing = list_archived_sessions(archive)
+        assert listing == [{"slug": earlier.name, "path": earlier, "files": sorted(FILES)}]
+        write_artifacts("# Anthology\n\nEcho", "constraints: [Echo]", tmp_path)
+        _interrupt(tmp_path, archive)
+        assert list_archived_sessions(archive) == listing
 
 
 @pytest.mark.parametrize("seed", range(10))
