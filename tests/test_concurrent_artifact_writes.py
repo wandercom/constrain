@@ -98,22 +98,52 @@ class TestConcurrentArtifactWrites(TestCase):
                 self.assertEqual(S_IMODE(constraints.stat().st_mode), 0o640)
 
     def test_private_creator_wins_initial_publication_race(self) -> None:
+        for mask in (0o022, 0o077):
+            with self.subTest(mask=oct(mask)):
+                previous = os.umask(mask)
+                try:
+                    self._private_creator_race()
+                finally:
+                    os.umask(previous)
+
+    def _private_creator_race(self) -> None:
         with TemporaryDirectory() as directory:
             out = Path(directory)
             prompt = out / "prompt.md"
+            created = []
             link = Path.hardlink_to
 
             def race(path, staged):
                 if path == prompt and not path.exists():
                     path.write_bytes(b"AA")
                     path.chmod(0o600)
+                    created.append(path)
                 link(path, staged)
 
             with patch.object(Path, "hardlink_to", race):
                 write_artifacts("BBBBBBBB", "- BBBBBBBB", out, overwrite=True)
+            self.assertEqual(created, [prompt])
             self.assertEqual(prompt.read_bytes(), b"BBBBBBBB")
             if os.name == "posix":
                 self.assertEqual(S_IMODE(prompt.stat().st_mode), 0o600)
+
+    def test_read_only_prompt_rejects_overwrite(self) -> None:
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            paths = write_artifacts("AA", "- AA", out)
+            prompt = paths[0]
+            prompt.chmod(0o444)
+            try:
+                with self.assertRaises(PermissionError):
+                    write_artifacts("BBBBBBBB", "- BBBBBBBB", out, overwrite=True)
+                self.assertEqual(set(out.iterdir()), set(paths))
+                self.assertEqual([p.read_bytes() for p in paths], [b"AA", b"- AA"])
+            finally:
+                prompt.chmod(0o600)
+
+            written = write_artifacts("BBBBBBBB", "- BBBBBBBB", out, overwrite=True)
+            self.assertEqual(written, paths)
+            self.assertEqual(prompt.read_bytes(), b"BBBBBBBB")
 
     def test_no_hard_links(self) -> None:
         with TemporaryDirectory() as directory:

@@ -385,6 +385,9 @@ def _replace_existing(staged: Path, path: Path) -> None:
     current = path.lstat()
     if not stat.S_ISREG(current.st_mode):
         raise FileExistsError(f"Cannot replace non-regular artifact: {path}")
+    # Directory write access alone can allow replacing a read-only file.
+    if not current.st_mode & stat.S_IWUSR:
+        raise PermissionError(f"Cannot overwrite read-only artifact: {path}")
     if os.name == "nt":
         safe = _windows_security(path) == _windows_security(staged)
     else:
