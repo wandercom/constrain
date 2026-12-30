@@ -239,7 +239,9 @@ def _auto_prime_previous(engine: ConversationEngine, cwd: Path) -> None:
 
     # 2. Archived artifacts
     archive_base = _archive_dir(cwd)
-    previous = load_archived_artifacts(archive_base)
+    sessions = list_archived_sessions(archive_base)
+    slug = str(sessions[0]["slug"]) if sessions else "project"
+    previous = load_archived_artifacts(archive_base, slug) if sessions else {}
     if previous:
         for name in ("constraints.yaml", "prompt.md", "trust_policy.yaml",
                      "component_map.yaml", "schema_hints.yaml"):
@@ -257,8 +259,6 @@ def _auto_prime_previous(engine: ConversationEngine, cwd: Path) -> None:
     if not parts:
         return
 
-    sessions = list_archived_sessions(archive_base)
-    slug = sessions[0]["slug"] if sessions else "project"
     if previous:
         click.echo(f"Found previous artifacts ({slug}). Priming with prior context...")
 
