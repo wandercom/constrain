@@ -765,33 +765,44 @@ def cmd_export(fmt):
 @cli.command("validate")
 def cmd_validate():
     """Validate all artifacts for internal consistency."""
-    import yaml as pyyaml
-
-    mgr = SessionManager(Path.cwd())
+    root = Path.cwd()
+    mgr = SessionManager(root)
     sessions = mgr.list_all()
     completed = [s for s in sessions if s["is_complete"]]
     if not completed:
         raise click.ClickException("No completed sessions found.")
 
     session = mgr.load(completed[0]["id"])
+    # A session without any working artifacts can still be validated on its own.
+    constraints = session.constraints_yaml
+    if any((root / name).is_file() for name in _ARTIFACT_NAMES):
+        try:
+            constraints = (root / "constraints.yaml").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            constraints = None
+        except (OSError, UnicodeError) as e:
+            raise click.ClickException(f"constraints.yaml: cannot read - {e}") from e
+
     artifacts = SynthesisArtifacts(
         prompt_md=session.prompt_md,
-        constraints_yaml=session.constraints_yaml,
+        constraints_yaml=constraints or "",
         trust_policy_yaml=session.trust_policy_yaml,
         component_map_yaml=session.component_map_yaml,
         schema_hints_yaml=session.schema_hints_yaml,
     )
 
-    errors = []
-
     # Validate YAML
+    errors = []
     for name, content in [
-        ("constraints.yaml", artifacts.constraints_yaml),
+        ("constraints.yaml", constraints),
         ("trust_policy.yaml", artifacts.trust_policy_yaml),
         ("component_map.yaml", artifacts.component_map_yaml),
         ("schema_hints.yaml", artifacts.schema_hints_yaml),
     ]:
-        if content:
+        if content is None:
+            errors.append(f"{name}: missing")
+            click.echo(f"  {name}: missing")
+        elif content:
             try:
                 validate_yaml_content(content, name)
                 click.echo(f"  {name}: valid YAML")
@@ -802,13 +813,14 @@ def cmd_validate():
             click.echo(f"  {name}: (empty)")
 
     # Cross-validate
-    warnings = validate_artifacts(artifacts)
-    if warnings:
-        click.echo(f"\n{len(warnings)} warning(s):")
-        for w in warnings:
-            click.echo(f"  - {w}")
-    else:
-        click.echo("\nNo cross-validation warnings.")
+    if not errors:
+        warnings = validate_artifacts(artifacts)
+        if warnings:
+            click.echo(f"\n{len(warnings)} warning(s):")
+            for w in warnings:
+                click.echo(f"  - {w}")
+        else:
+            click.echo("\nNo cross-validation warnings.")
 
     # Boundary register: mechanical verification against the project root.
     boundary_failures = _report_boundary_register(_session_register_yaml(session), Path.cwd())
@@ -929,9 +941,11 @@ def cmd_archive(subcommand, slug):
     elif subcommand == "show":
         if not slug:
             raise click.ClickException("Specify a slug: constrain archive show <slug>")
+        if not any(s["slug"] == slug for s in sessions):
+            raise click.ClickException(f"No archived session with slug '{slug}'.")
         artifacts = load_archived_artifacts(archive_base, slug)
         if not artifacts:
-            raise click.ClickException(f"No archived session with slug '{slug}'.")
+            click.echo(f"No readable artifacts in archived session '{slug}'.")
         for name, content in sorted(artifacts.items()):
             click.echo(f"=== {name} ===\n")
             click.echo(content)
