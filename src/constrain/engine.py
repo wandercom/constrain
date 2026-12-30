@@ -355,12 +355,14 @@ class ConversationEngine:
 
             self._display_synthesis_preview(artifacts, prefix="Revised ")
 
+        if not self._finalize_boundary_register():
+            return
+
         self.session.prompt_md = artifacts.prompt_md
         self.session.constraints_yaml = artifacts.constraints_yaml
         self.session.trust_policy_yaml = artifacts.trust_policy_yaml
         self.session.component_map_yaml = artifacts.component_map_yaml
         self.session.schema_hints_yaml = artifacts.schema_hints_yaml
-        self._finalize_boundary_register()
         self.session_mgr.transition_phase(self.session, Phase.complete)
         self.session_mgr.save(self.session)
 
@@ -520,11 +522,20 @@ class ConversationEngine:
                 self.session_mgr.save(self.session)
         return False
 
-    def _finalize_boundary_register(self) -> None:
-        """Write the register artifact from the typed model (never from LLM text)."""
+    def _finalize_boundary_register(self) -> bool:
+        """Recheck evidence after review before writing the typed register."""
+        findings = self._boundary_findings()
+        blocking = blocking_findings(findings)
+        if blocking:
+            self.io.display("\nSynthesis blocked: boundary verification failed after review.")
+            for f in blocking:
+                self.io.display(f"  {f}")
+            self.session_mgr.save(self.session)
+            return False
+
         pm = self.session.problem_model
         self.session.boundary_register_yaml = render_boundary_register(pm.boundary_register)
-        unverified = [f for f in boundary_errors(self._boundary_findings()) if not f.blocking]
+        unverified = [f for f in boundary_errors(findings) if not f.blocking]
         if unverified:
             self.io.display(
                 f"\nboundary_register.yaml: {len(unverified)} UNVERIFIED side(s) written and "
@@ -532,6 +543,7 @@ class ConversationEngine:
             )
             for f in unverified:
                 self.io.display(f"  {f}")
+        return True
 
     def _synthesis_request(self, max_chars: int = 150_000) -> str:
         transcript = "\n\n".join(
