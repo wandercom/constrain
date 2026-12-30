@@ -283,16 +283,15 @@ class ConversationEngine:
             raw = self._call_api(system, messages)
             display_text, model_update, ready = self._parse_response(raw)
 
-            # Store full response, display clean text
+            # Save the counted reply and its update together before display can be interrupted.
             self._add_message("assistant", raw)
             self._increment_round(phase)
-            self.session_mgr.save(self.session)
-
-            self.io.display(f"\n{display_text}\n")
-
             if model_update:
                 self._apply_model_update(model_update)
                 self.session.touch()
+            self.session_mgr.save(self.session)
+
+            self.io.display(f"\n{display_text}\n")
 
             current = self._current_rounds(phase)
             if ready and current >= min_rounds:
