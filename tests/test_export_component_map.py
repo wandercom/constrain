@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextlib import chdir
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from random import Random
 from time import monotonic
@@ -97,8 +98,11 @@ class _History:
         graph = self._map(sid)
         phase = Phase.understand if action == "draft" else Phase.complete
         content = INVALID[action] if action in INVALID else yaml.safe_dump(graph, sort_keys=False)
-        session = Session(id=sid, posture=Posture.critic, phase=phase, component_map_yaml=content)
-        self.manager.save(session)
+        # Export sorts by updated_at, so give each save a distinct time in action order.
+        with patch("constrain.models.datetime") as clock:
+            clock.now.return_value = datetime(2025, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=n)
+            session = Session(id=sid, posture=Posture.critic, phase=phase, component_map_yaml=content)
+            self.manager.save(session)
         self.sessions[sid] = session.model_dump_json(indent=2).encode()
         if phase == Phase.complete:
             self.source = None if action in INVALID else graph
@@ -168,6 +172,18 @@ def history(tmp_path, monkeypatch) -> _History:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CONSTRAIN_KINDEX", "off")
     return _History()
+
+
+@pytest.mark.parametrize("shift_ms", [-50, 50])
+def test_history_save_order_survives_clock_shift(history, shift_ms):
+    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    with patch("constrain.models.datetime") as clock:
+        clock.now.return_value = start
+        history.save("rename")
+        clock.now.return_value = start + timedelta(milliseconds=shift_ms)
+        history.save("truncated")
+    history.export("export")
+    assert not TARGET.exists()
 
 
 def test_rename_then_export(history):
