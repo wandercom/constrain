@@ -1,1 +1,0 @@
-role gateway_ro

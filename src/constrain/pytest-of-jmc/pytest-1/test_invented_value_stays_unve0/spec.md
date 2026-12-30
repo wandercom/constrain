@@ -1,1 +1,0 @@
-the gateway reads bookings

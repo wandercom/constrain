@@ -1,3 +1,0 @@
-db:
-  role: gateway_ro
-  host: db2

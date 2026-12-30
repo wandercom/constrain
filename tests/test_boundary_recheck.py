@@ -145,7 +145,7 @@ class _Project:
         assert len(questions) == dropped, "questions"
         assert files == _snapshot(self.root), "anchor wrote evidence"
 
-    def synthesize(self, edit: bool) -> None:
+    def synthesize(self, edit: bool) -> Session:
         session = Session(posture=Posture.critic, phase=Phase.synthesize)
         session.problem_model.apply_update({"boundary_register": self.raw["entries"]})
         manager = SessionManager(self.root)
@@ -166,6 +166,7 @@ class _Project:
         else:
             assert saved.phase == Phase.complete
             assert load_boundary_register_text(saved.boundary_register_yaml) == self.raw
+        return saved
 
     def check(self) -> None:
         files = _snapshot(self.root)
@@ -216,15 +217,35 @@ class _Project:
         elif action == "anchor":
             self.anchor()
         elif action in ("accept", "edit-at-review"):
-            return self.synthesize(action == "edit-at-review")
+            self.synthesize(action == "edit-at-review")
+            return
         else:
             raise ValueError(action)
         self.check()
 
 
+def test_wheel_package_excludes_pytest_output():
+    package = Path(__file__).resolve().parents[1] / "src" / "constrain"
+    assert (package / "engine.py").is_file()
+    assert not list(package.glob("pytest-of-*"))
+
+
 def test_edit_at_feedback_blocks_completion(tmp_path):
     project = _Project(tmp_path)
-    project.synthesize(edit=True)
+    blocked = project.synthesize(edit=True)
+    (tmp_path / FILE).write_bytes(INITIAL[FILE])
+    project.check()
+
+    manager = SessionManager(tmp_path)
+    review = _Review(tmp_path, edit=False)
+    engine = ConversationEngine(
+        blocked, manager, backend=_Backend(), io=review, project_root=tmp_path,
+    )
+    engine._run_synthesis()
+    completed = manager.load(blocked.id)
+    assert review.reviewed
+    assert completed.phase == Phase.complete
+    assert load_boundary_register_text(completed.boundary_register_yaml) == project.raw
 
 
 def test_unchanged_evidence_completes(tmp_path):
