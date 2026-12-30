@@ -159,6 +159,31 @@ def test_minimal_replacement(tmp_path: Path, action: str) -> None:
     _step(tmp_path, "tile-a", action)
 
 
+@pytest.mark.parametrize("action", (*REGRESSIONS, "replace"))
+def test_retry_after_regeneration(tmp_path: Path, action: str) -> None:
+    _step(tmp_path, "tile-a", "initial")
+    owner = _step(tmp_path, "tile-a", action)
+    expected = "tile-b" if owner == "tile-a" else "tile-a"
+    assert _step(tmp_path, owner, "replace") == expected
+
+
+def test_failed_publication_restores_previous_revision(tmp_path: Path) -> None:
+    _step(tmp_path, "tile-a", "initial")
+    original = Path.replace
+
+    def fail_component_map(path, target):
+        if target == tmp_path / "component_map.yaml":
+            raise OSError("injected replacement failure")
+        return original(path, target)
+
+    with patch.object(Path, "replace", fail_component_map):
+        with pytest.raises(OSError, match="injected replacement failure"):
+            write_artifacts(output_dir=tmp_path, overwrite=True, **asdict(_revision("tile-b")))
+    errors = []
+    _check_disk(tmp_path, ("tile-a",), errors)
+    assert not errors
+
+
 @pytest.mark.parametrize("seed", range(10))
 def test_regeneration_sequence(tmp_path: Path, seed: int) -> None:
     actions = Random(seed).choices(

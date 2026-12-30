@@ -5,6 +5,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from shutil import copymode
+from tempfile import TemporaryDirectory
+from threading import Lock
 
 import yaml
 
@@ -139,7 +142,7 @@ def sanitize_yaml(content: str) -> str:
             indent, key, value = m.group(1), m.group(2), m.group(3)
             # Don't touch values that are already quoted, are numbers, booleans,
             # null, lists, or anchors/aliases
-            if (value.startswith('"') or value.startswith("'") or
+            if (value.startswith('"') or value.startswith("'") or value.startswith('#') or
                     value.startswith('[') or value.startswith('{') or
                     value.startswith('&') or value.startswith('*') or
                     re.match(r'^(true|false|null|~|\d+\.?\d*([eE][+-]?\d+)?|0x[0-9a-fA-F]+)$',
@@ -147,10 +150,14 @@ def sanitize_yaml(content: str) -> str:
                 fixed.append(line)
                 continue
 
+            # A colon in a trailing comment is not part of the scalar.
+            comment = re.search(r'\s+#.*$', value)
+            suffix = comment.group() if comment else ""
+            value = value.removesuffix(suffix)
             # If the value contains a colon followed by space (or end), it needs quoting
             if re.search(r':\s|:$', value):
                 escaped = value.replace('\\', '\\\\').replace('"', '\\"')
-                fixed.append(f'{indent}{key}: "{escaped}"')
+                fixed.append(f'{indent}{key}: "{escaped}"{suffix}')
                 continue
 
         fixed.append(line)
@@ -210,7 +217,7 @@ def validate_artifacts(artifacts: SynthesisArtifacts) -> list[str]:
                 tp_components.add(entry["component"])
 
     # Cross-validate: authority_map components must exist in component_map
-    if tp_components and cm_components:
+    if isinstance(component_data, dict) and "components" in component_data:
         orphans = tp_components - cm_components
         if orphans:
             warnings.append(
@@ -310,6 +317,9 @@ _OPTIONAL_ARTIFACT_FILES = {
 _VERBATIM_ARTIFACT_FILES = {"boundary_register.yaml"}
 
 
+_publish_lock = Lock()
+
+
 def write_artifacts(
     prompt_md: str,
     constraints_yaml: str,
@@ -336,24 +346,48 @@ def write_artifacts(
         "boundary_register.yaml": boundary_register_yaml,
     }
 
-    # Check for existing files
-    if not overwrite:
-        existing = [out / name for name in files if (out / name).exists()]
-        if existing:
-            names = ", ".join(p.name for p in existing)
-            raise FileExistsError(
-                f"Artifact(s) already exist: {names}. Use overwrite=True to replace."
-            )
+    # Stage all writes before publication, including any YAML repairs.
+    with TemporaryDirectory(dir=out) as directory:
+        stage = Path(directory)
+        written = []
+        for name, content in files.items():
+            if not content and name in _OPTIONAL_ARTIFACT_FILES:
+                continue
+            if name.endswith(".yaml") and name not in _VERBATIM_ARTIFACT_FILES:
+                content = sanitize_yaml(content)
+            (stage / name).write_text(content, encoding="utf-8")
+            written.append(out / name)
 
-    written: list[Path] = []
-    for name, content in files.items():
-        if not content and name in _OPTIONAL_ARTIFACT_FILES:
-            continue  # Skip empty optional artifacts (backward compat for old sessions)
-        # Sanitize YAML artifacts before writing
-        if name.endswith(".yaml") and name not in _VERBATIM_ARTIFACT_FILES:
-            content = sanitize_yaml(content)
-        path = out / name
-        path.write_text(content, encoding="utf-8")
-        written.append(path)
+        # Recheck after staging because another writer may have finished.
+        with _publish_lock:
+            existing = [out / name for name in files if (out / name).exists()]
+            if existing and not overwrite:
+                names = ", ".join(p.name for p in existing)
+                raise FileExistsError(
+                    f"Artifact(s) already exist: {names}. Use overwrite=True to replace."
+                )
+            for path in existing:
+                if path not in written:
+                    raise ValueError(f"Incomplete replacement would retain stale {path.name}")
+
+            # Keep the old files available until every replacement succeeds.
+            backup = stage / "previous"
+            backup.mkdir()
+            for path in existing:
+                (backup / path.name).hardlink_to(path)
+                copymode(path, stage / path.name)
+
+            published = []
+            try:
+                for path in written:
+                    (stage / path.name).replace(path)
+                    published.append(path)
+            except BaseException:
+                for path in reversed(published):
+                    if path in existing:
+                        (backup / path.name).replace(path)
+                    else:
+                        path.unlink()
+                raise
 
     return written
