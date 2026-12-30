@@ -1,5 +1,7 @@
 """Each published artifact is complete, even across overlapping or failed writes."""
 
+import errno
+import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -35,6 +37,9 @@ class TestConcurrentArtifactWrites(TestCase):
                 pause()
             with original_open(path, *args, **kwargs) as stream:
                 if action == "overlap":
+                    stream.write("A")
+                    stream.flush()
+                    stream.seek(0)
                     pause()
                 if action == "interrupt":
                     raise InterruptedError("Interrupted after opening prompt")
@@ -55,8 +60,12 @@ class TestConcurrentArtifactWrites(TestCase):
             short = pool.submit(short_writer)
             try:
                 self.assertTrue(paused.wait(5), "First writer did not reach open")
+                if action == "overlap":
+                    self.assertFalse(paths[0].exists(), "Reader saw an unfinished prompt")
                 result = write_artifacts("BBBBBBBB", "- BBBBBBBB", out, overwrite=overwrite)
                 self.assertEqual(result, paths)
+                self.assertEqual(paths[0].read_bytes(), b"BBBBBBBB")
+                self.assertEqual(paths[1].read_bytes(), b"- BBBBBBBB")
             finally:
                 resume.set()
             if action == "overlap":
@@ -84,8 +93,85 @@ class TestConcurrentArtifactWrites(TestCase):
             self.assertEqual(set(out.iterdir()), set(written))
             self.assertEqual(prompt.read_bytes(), b"BBBBBBBB")
             self.assertEqual(constraints.read_bytes(), b"- BBBBBBBB")
-            self.assertEqual(S_IMODE(prompt.stat().st_mode), 0o600)
-            self.assertEqual(S_IMODE(constraints.stat().st_mode), 0o640)
+            if os.name == "posix":
+                self.assertEqual(S_IMODE(prompt.stat().st_mode), 0o600)
+                self.assertEqual(S_IMODE(constraints.stat().st_mode), 0o640)
+
+    def test_private_creator_wins_initial_publication_race(self) -> None:
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            prompt = out / "prompt.md"
+            link = Path.hardlink_to
+
+            def race(path, staged):
+                if path == prompt and not path.exists():
+                    path.write_bytes(b"AA")
+                    path.chmod(0o600)
+                link(path, staged)
+
+            with patch.object(Path, "hardlink_to", race):
+                write_artifacts("BBBBBBBB", "- BBBBBBBB", out, overwrite=True)
+            self.assertEqual(prompt.read_bytes(), b"BBBBBBBB")
+            if os.name == "posix":
+                self.assertEqual(S_IMODE(prompt.stat().st_mode), 0o600)
+
+    def test_no_hard_links(self) -> None:
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            with patch.object(Path, "hardlink_to", side_effect=OSError(errno.ENOTSUP, "unsupported")):
+                paths = write_artifacts("AA", "- AA", out)
+                self.assertEqual(set(out.iterdir()), set(paths))
+                self.assertEqual([p.read_bytes() for p in paths], [b"AA", b"- AA"])
+                self._exercise(out / "exclusive", "exclusive")
+
+    def test_refuse_unpreserved_access_controls(self) -> None:
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            paths = write_artifacts("AA", "- AA", out)
+            if os.name == "nt":
+                mismatch = patch("constrain.synthesizer._windows_security",
+                                 side_effect=[b"private", b"default"])
+            else:
+                mismatch = patch("constrain.synthesizer._has_acl", return_value=True)
+            with mismatch, self.assertRaises(PermissionError):
+                write_artifacts("BBBBBBBB", "- BBBBBBBB", out, overwrite=True)
+            self.assertEqual(set(out.iterdir()), set(paths))
+            self.assertEqual([p.read_bytes() for p in paths], [b"AA", b"- AA"])
+
+    def test_refuse_changed_owner(self) -> None:
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            paths = write_artifacts("AA", "- AA", out)
+            original = Path.lstat
+
+            def different_owner(path):
+                info = original(path)
+                if path == paths[0]:
+                    fields = list(info)
+                    fields[4] = info.st_uid + 1
+                    return os.stat_result(fields)
+                return info
+
+            if os.name == "nt":
+                mismatch = patch("constrain.synthesizer._windows_security",
+                                 side_effect=[b"owner1", b"owner2"])
+            else:
+                mismatch = patch.object(Path, "lstat", different_owner)
+            with mismatch, self.assertRaises(PermissionError):
+                write_artifacts("BBBBBBBB", "- BBBBBBBB", out, overwrite=True)
+            self.assertEqual(set(out.iterdir()), set(paths))
+            self.assertEqual([p.read_bytes() for p in paths], [b"AA", b"- AA"])
+
+    def test_dangling_link_conflicts_before_publication(self) -> None:
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            link = out / "constraints.yaml"
+            link.symlink_to(out / "missing")
+            for overwrite in (False, True):
+                with self.assertRaises(FileExistsError):
+                    write_artifacts("AA", "- AA", out, overwrite=overwrite)
+                self.assertEqual(list(out.iterdir()), [link])
+                self.assertTrue(link.is_symlink())
 
     def test_seeded_publication(self) -> None:
         for seed in range(10):

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import ctypes
+import errno
+import os
 import re
+import stat
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -311,6 +316,90 @@ _OPTIONAL_ARTIFACT_FILES = {
 _VERBATIM_ARTIFACT_FILES = {"boundary_register.yaml"}
 
 
+def _publish_new(staged: Path, path: Path) -> None:
+    """Publish without replacing a competing creator, even without hard links."""
+    try:
+        path.hardlink_to(staged)
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTSUP, errno.EPERM, errno.ENOSYS, errno.EINVAL) and (
+            getattr(exc, "winerror", None) not in (1, 50)
+        ):
+            raise
+        if os.name == "nt":
+            staged.rename(path)  # Windows rename refuses existing destinations.
+            return
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform == "darwin":
+            # renamex_np with RENAME_EXCL
+            result = libc.renamex_np(os.fsencode(staged), os.fsencode(path), 4)
+        elif sys.platform == "linux" and hasattr(libc, "renameat2"):
+            # AT_FDCWD, RENAME_NOREPLACE
+            result = libc.renameat2(-100, os.fsencode(staged), -100, os.fsencode(path), 1)
+        else:
+            raise
+        if result:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), path) from exc
+
+
+def _has_acl(path: Path) -> bool:
+    """Refuse unknown access controls instead of silently dropping them."""
+    if sys.platform == "linux":
+        try:
+            os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno in (errno.ENODATA, errno.ENOTSUP):
+                return False
+            raise
+        return True
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.acl_get_link_np.restype = ctypes.c_void_p
+        acl = libc.acl_get_link_np(os.fsencode(path), 0x100)  # ACL_TYPE_EXTENDED
+        if acl:
+            libc.acl_free(ctypes.c_void_p(acl))
+            return True
+        code = ctypes.get_errno()
+        if code == errno.ENOENT:  # Darwin also returns ENOENT for no ACL.
+            path.lstat()
+            return False
+        raise OSError(code, os.strerror(code), path)
+    return True
+
+
+def _windows_security(path: Path) -> bytes:
+    # Compare self-relative owner, group and discretionary ACL descriptors.
+    get_security = ctypes.WinDLL("advapi32", use_last_error=True).GetFileSecurityW
+    size = ctypes.c_ulong()
+    get_security(str(path), 7, None, 0, ctypes.byref(size))
+    if not size.value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    data = ctypes.create_string_buffer(size.value)
+    if not get_security(str(path), 7, data, size.value, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return data.raw
+
+
+def _replace_existing(staged: Path, path: Path) -> None:
+    current = path.lstat()
+    if not stat.S_ISREG(current.st_mode):
+        raise FileExistsError(f"Cannot replace non-regular artifact: {path}")
+    if os.name == "nt":
+        safe = _windows_security(path) == _windows_security(staged)
+    else:
+        new = staged.stat()
+        safe = (
+            (new.st_uid, new.st_gid) == (current.st_uid, current.st_gid)
+            and not _has_acl(path)
+            and not _has_acl(staged)
+        )
+    if not safe:
+        raise PermissionError(f"Cannot preserve ownership or ACL for {path}")
+    staged.chmod(current.st_mode & 0o777)
+    staged.replace(path)
+
+
 def write_artifacts(
     prompt_md: str,
     constraints_yaml: str,
@@ -339,13 +428,24 @@ def write_artifacts(
     }
 
     # Report existing conflicts up front. The hard link below handles races.
-    if not overwrite:
-        existing = [out / name for name in files if (out / name).exists()]
-        if existing:
-            names = ", ".join(p.name for p in existing)
-            raise FileExistsError(
-                f"Artifact(s) already exist: {names}. Use overwrite=True to replace."
-            )
+    existing = []
+    for name, content in files.items():
+        path = out / name
+        if overwrite and not content and name in _OPTIONAL_ARTIFACT_FILES:
+            continue
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(mode):
+            raise FileExistsError(f"Refusing to publish through symlink: {path}")
+        if not overwrite:
+            existing.append(path)
+    if existing:
+        names = ", ".join(p.name for p in existing)
+        raise FileExistsError(
+            f"Artifact(s) already exist: {names}. Use overwrite=True to replace."
+        )
 
     written: list[Path] = []
     for name, content in files.items():
@@ -359,17 +459,12 @@ def write_artifacts(
         with TemporaryDirectory(dir=out) as staging:
             staged = Path(staging) / name
             staged.write_text(content, encoding="utf-8")
-            if overwrite:
-                # Preserve access bits before publication, without copying special bits.
-                try:
-                    mode = path.stat().st_mode
-                except FileNotFoundError:
-                    pass  # New artifacts keep their default creation mode.
-                else:
-                    staged.chmod(mode & 0o777)
-                staged.replace(path)
-            else:
-                path.hardlink_to(staged)
+            try:
+                _publish_new(staged, path)
+            except FileExistsError:
+                if not overwrite:
+                    raise
+                _replace_existing(staged, path)
         written.append(path)
 
     return written
