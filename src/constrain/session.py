@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 from .models import Phase, Posture, Session
 from .posture import select_posture
@@ -33,7 +34,7 @@ class SessionManager:
         self._sessions_dir.mkdir(parents=True, exist_ok=True)
 
         path = self._sessions_dir / f"{session.id}.json"
-        tmp = path.with_suffix(".json.tmp")
+        tmp = self._sessions_dir / f"{uuid4().hex}.json.tmp"
         try:
             tmp.write_text(session.model_dump_json(indent=2), encoding="utf-8")
             tmp.replace(path)
