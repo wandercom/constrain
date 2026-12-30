@@ -42,6 +42,21 @@ def test_one_round_per_phase(engine: Mock) -> None:
         assert getattr(config, field) == 1
 
 
+def test_round_limits_reach_their_engine_fields(engine: Mock) -> None:
+    env = {
+        "CONSTRAIN_MIN_UNDERSTAND": "3",
+        "CONSTRAIN_MAX_UNDERSTAND": "7",
+        "CONSTRAIN_MIN_CHALLENGE": "4",
+        "CONSTRAIN_MAX_CHALLENGE": "9",
+    }
+    result = CliRunner().invoke(cli, ["new"], env=env)
+    assert result.exit_code == 0, result.output
+    engine.assert_called_once()
+    config = engine.call_args.args[2]
+    for name, field in ROUND_LIMITS.items():
+        assert getattr(config, field) == int(env[name])
+
+
 @pytest.mark.parametrize("name", ROUND_LIMITS)
 def test_zero_round_limit(engine: Mock, name: str) -> None:
     result = CliRunner().invoke(cli, ["new"], env={name: "0"})
@@ -69,6 +84,13 @@ def test_token_limit(engine: Mock, source: str, value: str) -> None:
         engine.assert_not_called()
 
 
+def test_token_flag_is_forwarded_to_new(engine: Mock) -> None:
+    result = CliRunner().invoke(cli, ["--max-tokens", "1", "new"])
+    assert result.exit_code == 0, result.output
+    engine.assert_called_once()
+    assert engine.call_args.kwargs["max_tokens"] == 1
+
+
 def test_explicit_prime_starts_fresh_session(engine: Mock, tmp_path: Path) -> None:
     manager = SessionManager(tmp_path)
     previous = manager.create()
@@ -91,10 +113,15 @@ def test_show_prints_newest_completed_register(engine: Mock, tmp_path: Path) -> 
     manager = SessionManager(tmp_path)
     # Keep the ordering independent of clock resolution and directory traversal.
     with patch.object(Session, "touch"):
-        for day, label in enumerate(("orchard", "garden"), start=1):
+        for label, phase, created, updated in (
+            ("orchard", Phase.complete, 2, 3),
+            ("garden", Phase.complete, 1, 4),
+            ("meadow", Phase.understand, 5, 6),
+        ):
             session = manager.create()
-            session.updated_at = f"2025-01-0{day}T00:00:00+00:00"
-            session.phase = Phase.complete
+            session.created_at = f"2025-01-0{created}T00:00:00+00:00"
+            session.updated_at = f"2025-01-0{updated}T00:00:00+00:00"
+            session.phase = phase
             session.prompt_md = f"Plan the {label}."
             session.boundary_register_yaml = f"entries:\n  - id: {label}-gate\n"
             manager.save(session)
@@ -107,6 +134,8 @@ def test_show_prints_newest_completed_register(engine: Mock, tmp_path: Path) -> 
     assert "entries:\n  - id: garden-gate\n" in result.output
     assert "Plan the orchard." not in result.output
     assert "orchard-gate" not in result.output
+    assert "Plan the meadow." not in result.output
+    assert "meadow-gate" not in result.output
 
 
 def test_verify_rejects_zero_byte_register(engine: Mock, tmp_path: Path) -> None:
