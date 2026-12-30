@@ -2,11 +2,13 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from itertools import count
 from pathlib import Path
 from random import Random
 from threading import Barrier
 from time import monotonic
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import UUID
 
 import pytest
@@ -117,7 +119,7 @@ class _Store:
         before = _snapshot(self.folder)
         search = self.server.tool_search_sessions
         if kind == "parallel":
-            barrier = Barrier(2, timeout=5)
+            barrier = Barrier(2)
 
             def read() -> dict:
                 barrier.wait()
@@ -156,6 +158,17 @@ class _Store:
             assert self.manager.load(sid).problem_model.acceptance_criteria == items
 
 
+@pytest.fixture(autouse=True)
+def model_clock(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    ticks = count()
+    clock = Mock()
+    clock.now.side_effect = lambda tz: datetime(2025, 1, 1, tzinfo=tz) + timedelta(
+        seconds=next(ticks)
+    )
+    monkeypatch.setattr("constrain.models.datetime", clock)
+    return clock
+
+
 @pytest.fixture
 def store(tmp_path: Path) -> _Store:
     interviews = _Store(tmp_path / "project")
@@ -186,6 +199,22 @@ def test_multiple_matching_criteria_return_one_row_per_interview(store: _Store) 
     store.step("duplicate", 0, 1)
     store.step("add", 3, 1)
     store.check("S", "parallel")
+
+
+def test_parallel_search_waits_for_both_readers(store: _Store) -> None:
+    with patch(f"{__name__}.Barrier", wraps=Barrier) as barrier:
+        store.check(TEXT[0], "parallel")
+        barrier.assert_called_once_with(2)
+
+
+def test_repeated_search_preserves_saved_update(store: _Store, model_clock: Mock) -> None:
+    model_clock.now.side_effect = None
+    model_clock.now.return_value = datetime.fromisoformat("2025-01-02T00:00:00+00:00")
+    store.step("wrong", 2, 1)
+    store.check(TEXT[0], "repeat")
+    row = store.server.tool_search_sessions(TEXT[0])["matches"][0]
+    assert row["updated_at"] == store.manager.load(IDS[0]).updated_at
+    assert row["updated_at"] == model_clock.now.return_value.isoformat()
 
 
 def test_seeded_search_sequences(tmp_path: Path) -> None:
