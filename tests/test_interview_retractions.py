@@ -213,6 +213,47 @@ def test_same_id_correction_refreshes_verification_questions(tmp_path: Path) -> 
     }))
 
 
+def test_in_place_boundary_correction(tmp_path: Path) -> None:
+    trial = _Trial(tmp_path)
+    trial.step(Action("declare", {"boundary_register": [_boundary("block", False)]}))
+    trial.step(Action("correct", {"boundary_register": [_boundary("block", True)]}))
+
+
+@pytest.mark.parametrize("closing", ["", "\n"])
+def test_final_update_after_example(tmp_path: Path, closing: str) -> None:
+    trial = _Trial(tmp_path)
+    update = {"remove": {"assumptions": [OLD]}, "assumptions": ["Blocks start with ```"]}
+    reply = _Reply(Action("replace", update))
+    engine = ConversationEngine(trial.session, trial.manager, backend=reply, io=reply)
+    example = '```json\n{"example": true}' + closing + "```\n"
+    raw = example + reply.complete("", [])
+    assert engine._parse_response(raw) == (example + "Revision.", update, False)
+
+
+@pytest.mark.parametrize("key,role", [
+    ("bad id", "defines"), ("block", "bad-role"), ("block", "defines"),
+])
+def test_failed_citation_after_reload(tmp_path: Path, key: str, role: str) -> None:
+    trial = _Trial(tmp_path)
+    entry = _boundary(key, True)
+    entry["sides"][0].update(role=role, records=[{"kind": "file", "path": "missing.txt"}])
+    reply = _Reply(Action("declare", {"boundary_register": [entry]}))
+    engine = ConversationEngine(
+        trial.session, trial.manager, backend=reply, io=reply, project_root=tmp_path,
+    )
+    engine._run_phase(trial.session.phase)
+    model = trial.manager.load(trial.session.id).problem_model
+    assert QUESTION in model.open_questions
+    if key == "block" and role == "defines":
+        assert len(model.boundary_register) == 1
+        assert len(model.open_questions) == 3
+        assert any("Where exactly is it recorded?" in q for q in model.open_questions)
+    else:
+        assert not model.boundary_register
+        assert any(q.startswith("Rejected boundary entry") for q in model.open_questions)
+        assert not any(q.startswith("Boundary ") for q in model.open_questions)
+
+
 def test_exact_removal_before_repeated_addition(tmp_path: Path) -> None:
     trial = _Trial(tmp_path)
     trial.step(Action("near", {"remove": {"assumptions": ["Keep tabs "]}}))

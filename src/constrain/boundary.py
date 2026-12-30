@@ -554,6 +554,7 @@ def anchor_boundary_update(
             out.append(item)  # let typed validation reject it
             continue
         entry = dict(item)
+        entry_questions: list[str] = []
         sides = []
         for side in entry["sides"]:
             if not isinstance(side, dict):
@@ -578,7 +579,7 @@ def anchor_boundary_update(
                     if rec is not None:
                         anchored.append(rec.model_dump(mode="json"))
                     else:
-                        questions.append(
+                        entry_questions.append(
                             f"Boundary {entry.get('id', '?')}: {side.get('party', '?')} "
                             f"({side.get('role', '?')}) value {json.dumps(value)} is UNVERIFIED — "
                             f"{reason}. Where exactly is it recorded?"
@@ -587,6 +588,13 @@ def anchor_boundary_update(
             sides.append(side)
         entry["sides"] = sides
         out.append(entry)
+        if entry_questions:
+            try:
+                BoundaryEntry.model_validate(entry)
+            except ValidationError:
+                # The model reports the rejection. There is no side to verify.
+                continue
+            questions.extend(entry_questions)
     return out, questions
 
 

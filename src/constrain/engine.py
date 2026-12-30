@@ -701,22 +701,23 @@ class ConversationEngine:
 
         Returns (display_text, model_update, ready_to_proceed).
         """
-        # A closing fence starts on its own line. Backticks inside JSON are data.
-        pattern = r"```json[ \t]*\r?\n(.*?)^[ \t]*```"
-        matches = list(re.finditer(pattern, raw, re.DOTALL | re.MULTILINE))
-
+        # Decode the final payload before looking for its fence. A literal
+        # newline after the opening marker cannot occur inside a JSON string.
+        matches = list(re.finditer(r"```json[ \t]*\r?\n\s*", raw))
         if not matches:
             return raw.strip(), {}, False
 
         last_match = matches[-1]
-        json_str = last_match.group(1).strip()
-        display = (raw[: last_match.start()] + raw[last_match.end() :]).strip()
-
         try:
-            data = json.loads(json_str)
+            data, end = json.JSONDecoder().raw_decode(raw, last_match.end())
         except json.JSONDecodeError:
             return raw.strip(), {}, False
 
+        closing = re.match(r"\s*```", raw[end:])
+        if not closing or not isinstance(data, dict):
+            return raw.strip(), {}, False
+
+        display = (raw[: last_match.start()] + raw[end + closing.end() :]).strip()
         ready = bool(data.get("ready_to_proceed", False))
         update = data.get("problem_model_update", {})
         if not isinstance(update, dict):
