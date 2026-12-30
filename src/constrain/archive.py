@@ -105,11 +105,11 @@ def extract_slug(path: Path) -> str:
 def _unique_dir(parent: Path, slug: str) -> Path:
     """Find a unique subdirectory: parent/slug, parent/slug-2, ..."""
     candidate = parent / slug
-    if not candidate.exists():
+    if not candidate.exists(follow_symlinks=False):
         return candidate
     for i in range(2, 10000):
         candidate = parent / f"{slug}-{i}"
-        if not candidate.exists():
+        if not candidate.exists(follow_symlinks=False):
             return candidate
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     return parent / f"{slug}-{ts}"
@@ -158,8 +158,14 @@ def archive_artifacts(
         slug = datetime.fromtimestamp(mtime).strftime("%Y%m%d-%H%M%S")
 
     archive_base.mkdir(parents=True, exist_ok=True)
-    subdir = _unique_dir(archive_base, slug)
-    subdir.mkdir(parents=True, exist_ok=True)
+    while True:
+        subdir = _unique_dir(archive_base, slug)
+        try:
+            subdir.mkdir()
+            break
+        except FileExistsError:
+            # Another export claimed this directory after selection.
+            continue
 
     archived: list[tuple[Path, Path]] = []
     for path in existing:
