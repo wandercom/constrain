@@ -22,6 +22,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from pathlib import Path
+from tempfile import mkdtemp
 
 
 def slugify(text: str, max_length: int = 40) -> str:
@@ -159,13 +160,21 @@ def archive_artifacts(
 
     archive_base.mkdir(parents=True, exist_ok=True)
     subdir = _unique_dir(archive_base, slug)
-    subdir.mkdir(parents=True, exist_ok=True)
+    archived = [(path, subdir / path.name) for path in existing]
 
-    archived: list[tuple[Path, Path]] = []
-    for path in existing:
-        dest = subdir / path.name
-        path.rename(dest)
-        archived.append((path, dest))
+    # Keep the session out of archive listings until every move succeeds.
+    staging = Path(mkdtemp(prefix=".archive-", dir=archive_base.parent))
+    moved: list[Path] = []
+    try:
+        for path in existing:
+            path.rename(staging / path.name)
+            moved.append(path)
+        staging.rename(subdir)
+    except BaseException:
+        for path in reversed(moved):
+            (staging / path.name).replace(path)
+        staging.rmdir()
+        raise
 
     return subdir, archived
 
