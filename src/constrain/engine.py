@@ -444,9 +444,22 @@ class ConversationEngine:
         # only while that side/counterpart is still unresolved, one per key.
         # Plain questions are deduplicated by their full text.
         unresolved = unresolved_question_keys(pm.boundary_register)
+        literals = {
+            f"Boundary {entry.id}: {side.party} ({side.role})": json.dumps(side.value)
+            for entry in pm.boundary_register
+            for side in entry.sides if not side.records
+        }
 
         def keep(q: str) -> bool:
-            return not q.startswith("Boundary ") or question_key(q) in unresolved
+            if not q.startswith("Boundary "):
+                return True
+            key = question_key(q)
+            if key not in unresolved:
+                return False
+            if key not in literals:
+                return True  # Missing counterpart.
+            literal = literals[key]
+            return q.startswith((f"{key} value {literal} ", f"{key} uses {literal} "))
 
         pm.open_questions[:] = [q for q in pm.open_questions if keep(q)]
         seen = {question_key(q) for q in pm.open_questions}
