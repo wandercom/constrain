@@ -5,7 +5,7 @@ import sys
 import unittest
 from copy import deepcopy
 from types import ModuleType, SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import DEFAULT, Mock, call, patch
 
 from constrain.backends import (
     BackendAuthError,
@@ -45,9 +45,16 @@ class TestCompletionAdapter(unittest.TestCase):
             {"role": "user", "content": "Which shade?"},
         ]
         expected = dict(model="test-model", system="Be precise.", messages=deepcopy(history))
+        requests = []
+
+        def record_request(**kwargs):
+            requests.append(call(**deepcopy(kwargs)))
+            return DEFAULT
+
+        self.create.side_effect = record_request
         backend.complete("Be precise.", history, max_tokens=37)
         backend.complete("Be precise.", history)
-        self.assertEqual(self.create.call_args_list, [
+        self.assertEqual(requests, [
             call(**expected, max_tokens=37),
             call(**expected, max_tokens=512),
         ])
@@ -67,6 +74,13 @@ class TestCompletionAdapter(unittest.TestCase):
         self.assertIsNone(result.output_tokens)
         self.assertFalse(result.truncated)
 
+        self.create.return_value.stop_reason = "end_turn"
+        result = backend.complete("Answer briefly.", [{"role": "user", "content": "Bye"}])
+        self.assertEqual(self.create.call_count, 2)
+        self.sdk.Anthropic.assert_called_once_with(api_key="fake-key")
+        self.assertEqual(result.stop_reason, "end_turn")
+        self.assertFalse(result.truncated)
+
     def test_missing_or_invalid_key_configuration_prevents_client_creation(self) -> None:
         for names in ("OFFLINE_KEY", " , "):
             with self.subTest(names=names):
@@ -82,6 +96,7 @@ class TestCompletionAdapter(unittest.TestCase):
             content=[
                 SimpleNamespace(type="text", text="First "),
                 SimpleNamespace(type="tool_use", text="ignore"),
+                SimpleNamespace(type="text", text=42),
                 SimpleNamespace(type="text", text="and "),
                 SimpleNamespace(type="text", text="last."),
             ],
@@ -97,8 +112,12 @@ class TestCompletionAdapter(unittest.TestCase):
 
     def test_no_usable_text(self) -> None:
         backend = AnthropicBackend(client=self.client)
-        for content in ([], [SimpleNamespace(type="tool_use", text="ignore")],
-                        [SimpleNamespace(type="text", text="")]):
+        for content in (
+            [],
+            [SimpleNamespace(type="tool_use", text="ignore")],
+            [SimpleNamespace(type="text", text=42)],
+            [SimpleNamespace(type="text", text="")],
+        ):
             with self.subTest(content=content):
                 self.create.return_value = SimpleNamespace(content=content)
                 with self.assertRaisesRegex(RuntimeError, "^API returned no text content$"):
