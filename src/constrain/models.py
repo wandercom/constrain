@@ -211,21 +211,24 @@ class BoundaryRegister(_Strict):
         return self
 
 
-def _merge_sides(old: BoundaryEntry, new: BoundaryEntry) -> BoundaryEntry:
-    """Carry records forward for sides whose literal did not change.
+def _merge_sides(
+    old: BoundaryEntry, new: BoundaryEntry, *, preserve_omitted_sides: bool
+) -> BoundaryEntry:
+    """Carry records forward for unchanged literals on matching sides.
 
     A model re-stating an entry without its records must not silently erase
     evidence already captured; a changed literal invalidates the old records
     (they attested a different value).
     """
-    old_by_key = {(s.party, s.role): s for s in old.sides}
-    sides = []
+    previous = {(s.party, s.role): s for s in old.sides}
+    sides = previous if preserve_omitted_sides else {}
     for side in new.sides:
-        prior = old_by_key.get((side.party, side.role))
+        key = (side.party, side.role)
+        prior = previous.get(key)
         if prior is not None and not side.records and prior.value == side.value:
             side = side.model_copy(update={"records": list(prior.records)})
-        sides.append(side)
-    return new.model_copy(update={"sides": sides})
+        sides[key] = side
+    return new.model_copy(update={"sides": list(sides.values())})
 
 
 def _question_text(item: object) -> str:
@@ -255,11 +258,13 @@ class ProblemModel(BaseModel):
     open_questions: list[str] = Field(default_factory=list)
     boundary_register: list[BoundaryEntry] = Field(default_factory=list)
 
-    def apply_update(self, update: dict) -> None:
+    def apply_update(self, update: dict, *, preserve_omitted_sides: bool = False) -> None:
         """Merge an LLM-proposed update in place.
 
         ``boundary_register`` items are validated as typed ``BoundaryEntry``
-        objects and upserted by id. Malformed items are never appended raw:
+        objects and upserted by id. Each entry replaces its side list unless
+        ``preserve_omitted_sides`` is set for incremental reports.
+        Malformed items are never appended raw:
         each rejection is recorded in ``open_questions`` (prefixed
         "Rejected boundary entry") so the interview can ask for it again.
         """
@@ -279,7 +284,9 @@ class ProblemModel(BaseModel):
             if key not in fields:
                 continue
             if key == "boundary_register":
-                for reason in self._apply_boundary_update(value):
+                for reason in self._apply_boundary_update(
+                    value, preserve_omitted_sides=preserve_omitted_sides
+                ):
                     if reason not in self.open_questions:
                         self.open_questions.append(reason)
                 continue
@@ -300,7 +307,9 @@ class ProblemModel(BaseModel):
                     elif isinstance(item, dict):
                         current.append(item)
 
-    def _apply_boundary_update(self, value: object) -> list[str]:
+    def _apply_boundary_update(
+        self, value: object, *, preserve_omitted_sides: bool
+    ) -> list[str]:
         rejected: list[str] = []
         items = value if isinstance(value, list) else [value]
         for item in items:
@@ -319,7 +328,9 @@ class ProblemModel(BaseModel):
                     continue
             for i, existing in enumerate(self.boundary_register):
                 if existing.id == entry.id:
-                    self.boundary_register[i] = _merge_sides(existing, entry)
+                    self.boundary_register[i] = _merge_sides(
+                        existing, entry, preserve_omitted_sides=preserve_omitted_sides
+                    )
                     break
             else:
                 self.boundary_register.append(entry)

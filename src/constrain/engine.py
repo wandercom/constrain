@@ -437,15 +437,26 @@ class ConversationEngine:
             questions.extend(notes)
             update = {**update, "boundary_register": anchored}
         before = set(pm.open_questions)
-        pm.apply_update(update)
+        # A document or interview reply may report just one side of a boundary.
+        pm.apply_update(update, preserve_omitted_sides=True)
         questions.extend(unverified_questions(pm.boundary_register))
 
         # Only generated questions have a key distinct from their full text.
         unresolved = unresolved_question_keys(pm.boundary_register)
+        literals = {
+            f"Boundary {entry.id}: {side.party} ({side.role})": json.dumps(side.value)
+            for entry in pm.boundary_register
+            for side in entry.sides if not side.records
+        }
 
         def keep(q: str) -> bool:
             key = question_key(q)
-            return key == q or key in unresolved
+            if isinstance(key, str):
+                return True
+            side, literal = key
+            if not literal:  # Missing counterpart.
+                return key in unresolved
+            return literals.get(side) == literal
 
         pm.open_questions[:] = [q for q in pm.open_questions if keep(q)]
         seen = {question_key(q) for q in pm.open_questions}

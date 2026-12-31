@@ -110,7 +110,7 @@ def _resolve_int(cli_val: int | None, env_var: str, default: int) -> int:
     if cli_val is not None:
         return cli_val
     env = os.environ.get(env_var)
-    if env:
+    if env is not None:
         try:
             v = int(env)
             if v < 1:
@@ -152,6 +152,10 @@ def resolve_config(
         challenge_min=_resolve_int(min_challenge, "CONSTRAIN_MIN_CHALLENGE", 2),
         challenge_max=_resolve_int(max_challenge, "CONSTRAIN_MAX_CHALLENGE", 10),
     )
+    if cfg.understand_max < 0:
+        raise click.ClickException("max-understand cannot be negative.")
+    if cfg.challenge_max < 0:
+        raise click.ClickException("max-challenge cannot be negative.")
     if cfg.understand_min > cfg.understand_max:
         raise click.ClickException(
             f"min-understand ({cfg.understand_min}) cannot exceed max-understand ({cfg.understand_max})."
@@ -239,7 +243,9 @@ def _auto_prime_previous(engine: ConversationEngine, cwd: Path) -> None:
 
     # 2. Archived artifacts
     archive_base = _archive_dir(cwd)
-    previous = load_archived_artifacts(archive_base)
+    sessions = list_archived_sessions(archive_base)
+    slug = str(sessions[0]["slug"]) if sessions else "project"
+    previous = load_archived_artifacts(archive_base, slug) if sessions else {}
     if previous:
         for name in ("constraints.yaml", "prompt.md", "trust_policy.yaml",
                      "component_map.yaml", "schema_hints.yaml"):
@@ -257,8 +263,6 @@ def _auto_prime_previous(engine: ConversationEngine, cwd: Path) -> None:
     if not parts:
         return
 
-    sessions = list_archived_sessions(archive_base)
-    slug = sessions[0]["slug"] if sessions else "project"
     if previous:
         click.echo(f"Found previous artifacts ({slug}). Priming with prior context...")
 
@@ -516,7 +520,9 @@ def cmd_resume(session_id):
     ensure_api_key()
     mgr = SessionManager(Path.cwd())
 
-    if session_id:
+    if session_id == "":
+        raise click.ClickException("Session '' not found.")
+    if session_id is not None:
         try:
             session = mgr.load(session_id)
         except FileNotFoundError:
@@ -647,6 +653,7 @@ def cmd_export(fmt):
                 "type": comp.get("type"),
                 "port": comp.get("port"),
                 "protocol": comp.get("protocol"),
+                **({"data_access": comp["data_access"]} if "data_access" in comp else {}),
             })
         for edge in (cm or {}).get("edges", []):
             baton["edges"].append({

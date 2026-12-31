@@ -53,7 +53,7 @@ def anthropic_api_key_env_vars() -> tuple[str, ...]:
             data = tomllib.load(fh)
     except FileNotFoundError:
         return DEFAULT_ANTHROPIC_API_KEY_ENV_VARS
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise KeyConfigError(f"Could not read Constrain config {path}: {exc}") from exc
     names = data.get(CONFIG_KEY)
     if names is None:
