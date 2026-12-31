@@ -243,7 +243,9 @@ def _auto_prime_previous(engine: ConversationEngine, cwd: Path) -> None:
 
     # 2. Archived artifacts
     archive_base = _archive_dir(cwd)
-    previous = load_archived_artifacts(archive_base)
+    sessions = list_archived_sessions(archive_base)
+    slug = str(sessions[0]["slug"]) if sessions else "project"
+    previous = load_archived_artifacts(archive_base, slug) if sessions else {}
     if previous:
         for name in ("constraints.yaml", "prompt.md", "trust_policy.yaml",
                      "component_map.yaml", "schema_hints.yaml"):
@@ -261,8 +263,6 @@ def _auto_prime_previous(engine: ConversationEngine, cwd: Path) -> None:
     if not parts:
         return
 
-    sessions = list_archived_sessions(archive_base)
-    slug = sessions[0]["slug"] if sessions else "project"
     if previous:
         click.echo(f"Found previous artifacts ({slug}). Priming with prior context...")
 
@@ -520,7 +520,9 @@ def cmd_resume(session_id):
     ensure_api_key()
     mgr = SessionManager(Path.cwd())
 
-    if session_id:
+    if session_id == "":
+        raise click.ClickException("Session '' not found.")
+    if session_id is not None:
         try:
             session = mgr.load(session_id)
         except FileNotFoundError:
@@ -651,6 +653,7 @@ def cmd_export(fmt):
                 "type": comp.get("type"),
                 "port": comp.get("port"),
                 "protocol": comp.get("protocol"),
+                **({"data_access": comp["data_access"]} if "data_access" in comp else {}),
             })
         for edge in (cm or {}).get("edges", []):
             baton["edges"].append({

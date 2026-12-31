@@ -164,8 +164,9 @@ def archive_artifacts(
             subdir.mkdir()
             break
         except FileExistsError:
-            # Another export claimed this directory after selection.
-            continue
+            # Another writer may have claimed this slug since the lookup.
+            if not subdir.is_dir():
+                raise
 
     archived: list[tuple[Path, Path]] = []
     for path in existing:
