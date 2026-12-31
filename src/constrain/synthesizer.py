@@ -123,6 +123,37 @@ def parse_synthesis_output(raw: str) -> SynthesisArtifacts:
     )
 
 
+def render_pact_criteria(prompt_md: str, interview: list[str]) -> str:
+    """Use the accepted briefing's criteria, which a revision can replace."""
+    # Locate headings outside fenced examples. Slice the Markdown itself so
+    # line breaks and literal characters in a criterion survive unchanged.
+    start = end = None
+    fence = ""
+    for match in re.finditer(
+        r"(?:^|[\r\n]) {0,3}(`{3,}|~{3,}|#{1,6}(?=[ \t\r\n]|$))([^\r\n]*)", prompt_md
+    ):
+        marker, text = match.groups()
+        if fence:
+            if marker.startswith(fence) and not text.strip():
+                fence = ""
+        elif marker.startswith("#"):
+            title = " ".join(text.rstrip(" \t:#").lower().split())
+            if title in ("done when", "acceptance criteria"):
+                start, end = match.end(), None
+            elif start is not None and end is None:
+                end = match.start()
+        elif marker.startswith("~") or "`" not in text:
+            fence = marker
+
+    # Synthesis strips trailing whitespace from the whole briefing. Keep the
+    # original strings if it ended with an unchanged copy of the interview list.
+    original = "\n".join(f"- {item}" for item in interview)
+    if start is None or prompt_md[start:].strip() == original.rstrip():
+        return original
+    section = prompt_md[start:end].strip("\r\n")
+    return section if section.strip() else ""
+
+
 def sanitize_yaml(content: str) -> str:
     """Fix common LLM YAML generation mistakes before parsing.
 

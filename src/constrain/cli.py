@@ -20,7 +20,13 @@ from .models import Phase, Posture, Session
 from .session import SessionManager
 from .archive import archive_artifacts, list_archived_sessions, load_archived_artifacts
 from . import kindex_integration as kindex
-from .synthesizer import validate_artifacts, validate_yaml_content, write_artifacts, SynthesisArtifacts
+from .synthesizer import (
+    SynthesisArtifacts,
+    render_pact_criteria,
+    validate_artifacts,
+    validate_yaml_content,
+    write_artifacts,
+)
 from .boundary import (
     BOUNDARY_REGISTER_FILE,
     ERROR,
@@ -683,12 +689,9 @@ def cmd_export(fmt):
             "See prompt.md for full system briefing.",
             "",
         ]
-        if pm.acceptance_criteria:
-            task_lines.append("## Acceptance Criteria")
-            task_lines.append("")
-            for ac in pm.acceptance_criteria:
-                task_lines.append(f"- {ac}")
-            task_lines.append("")
+        criteria = render_pact_criteria(session.prompt_md, pm.acceptance_criteria)
+        if criteria:
+            task_lines.extend(["## Acceptance Criteria", "", criteria, ""])
 
         # Pact reads boundary_register.yaml at the project root. Write it
         # verbatim (code-generated; never re-dumped through a sanitizer).
