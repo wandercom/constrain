@@ -10,7 +10,9 @@ import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from shutil import copy2
 from tempfile import TemporaryDirectory
+from threading import Lock
 
 import yaml
 
@@ -145,7 +147,7 @@ def sanitize_yaml(content: str) -> str:
             indent, key, value = m.group(1), m.group(2), m.group(3)
             # Don't touch values that are already quoted, are numbers, booleans,
             # null, lists, or anchors/aliases
-            if (value.startswith('"') or value.startswith("'") or
+            if (value.startswith('"') or value.startswith("'") or value.startswith('#') or
                     value.startswith('[') or value.startswith('{') or
                     value.startswith('&') or value.startswith('*') or
                     re.match(r'^(true|false|null|~|\d+\.?\d*([eE][+-]?\d+)?|0x[0-9a-fA-F]+)$',
@@ -153,10 +155,14 @@ def sanitize_yaml(content: str) -> str:
                 fixed.append(line)
                 continue
 
+            # A colon in a trailing comment is not part of the scalar.
+            comment = re.search(r'\s+#.*$', value)
+            suffix = comment.group() if comment else ""
+            value = value.removesuffix(suffix)
             # If the value contains a colon followed by space (or end), it needs quoting
             if re.search(r':\s|:$', value):
                 escaped = value.replace('\\', '\\\\').replace('"', '\\"')
-                fixed.append(f'{indent}{key}: "{escaped}"')
+                fixed.append(f'{indent}{key}: "{escaped}"{suffix}')
                 continue
 
         fixed.append(line)
@@ -216,7 +222,7 @@ def validate_artifacts(artifacts: SynthesisArtifacts) -> list[str]:
                 tp_components.add(entry["component"])
 
     # Cross-validate: authority_map components must exist in component_map
-    if tp_components and cm_components:
+    if isinstance(component_data, dict) and "components" in component_data:
         orphans = tp_components - cm_components
         if orphans:
             warnings.append(
@@ -316,15 +322,20 @@ _OPTIONAL_ARTIFACT_FILES = {
 _VERBATIM_ARTIFACT_FILES = {"boundary_register.yaml"}
 
 
+def _links_unsupported(exc: OSError) -> bool:
+    return (
+        exc.errno in (errno.ENOTSUP, errno.EPERM, errno.ENOSYS, errno.EINVAL)
+        or getattr(exc, "winerror", None) in (1, 50)
+    )
+
+
 def _publish_new(staged: Path, path: Path) -> None:
     """Publish without replacing a competing creator, even without hard links."""
     try:
         path.hardlink_to(staged)
         return
     except OSError as exc:
-        if exc.errno not in (errno.ENOTSUP, errno.EPERM, errno.ENOSYS, errno.EINVAL) and (
-            getattr(exc, "winerror", None) not in (1, 50)
-        ):
+        if not _links_unsupported(exc):
             raise
         if os.name == "nt":
             staged.rename(path)  # Windows rename refuses existing destinations.
@@ -381,7 +392,8 @@ def _windows_security(path: Path) -> bytes:
     return data.raw
 
 
-def _replace_existing(staged: Path, path: Path) -> None:
+def _prepare_replacement(staged: Path, path: Path, backup: Path) -> None:
+    """Check access controls and save the current file for rollback."""
     current = path.lstat()
     if not stat.S_ISREG(current.st_mode):
         raise FileExistsError(f"Cannot replace non-regular artifact: {path}")
@@ -400,7 +412,15 @@ def _replace_existing(staged: Path, path: Path) -> None:
     if not safe:
         raise PermissionError(f"Cannot preserve ownership or ACL for {path}")
     staged.chmod(current.st_mode & 0o777)
-    staged.replace(path)
+    try:
+        backup.hardlink_to(path)
+    except OSError as exc:
+        if not _links_unsupported(exc):
+            raise
+        copy2(path, backup)
+
+
+_publish_lock = Lock()
 
 
 def write_artifacts(
@@ -415,8 +435,8 @@ def write_artifacts(
 ) -> list[Path]:
     """Write all artifacts to output_dir.
 
-    Publication is atomic per file. Earlier files remain published if a later
-    file fails. Returns the list of paths written.
+    Stage the full set, publish each file atomically, and roll back earlier
+    publications if a later file fails. Returns the list of paths written.
     """
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -430,44 +450,68 @@ def write_artifacts(
         "boundary_register.yaml": boundary_register_yaml,
     }
 
-    # Report existing conflicts up front. The hard link below handles races.
-    existing = []
-    for name, content in files.items():
-        path = out / name
-        if overwrite and not content and name in _OPTIONAL_ARTIFACT_FILES:
-            continue
-        try:
-            mode = path.lstat().st_mode
-        except FileNotFoundError:
-            continue
-        if stat.S_ISLNK(mode):
-            raise FileExistsError(f"Refusing to publish through symlink: {path}")
-        if not overwrite:
-            existing.append(path)
-    if existing:
-        names = ", ".join(p.name for p in existing)
-        raise FileExistsError(
-            f"Artifact(s) already exist: {names}. Use overwrite=True to replace."
-        )
+    # Stage all writes before publication, including any YAML repairs.
+    with TemporaryDirectory(dir=out) as directory:
+        stage = Path(directory)
+        written = []
+        for name, content in files.items():
+            if not content and name in _OPTIONAL_ARTIFACT_FILES:
+                continue
+            if name.endswith(".yaml") and name not in _VERBATIM_ARTIFACT_FILES:
+                content = sanitize_yaml(content)
+            (stage / name).write_text(content, encoding="utf-8")
+            written.append(out / name)
 
-    written: list[Path] = []
-    for name, content in files.items():
-        if not content and name in _OPTIONAL_ARTIFACT_FILES:
-            continue  # Skip empty optional artifacts (backward compat for old sessions)
-        # Sanitize YAML artifacts before writing
-        if name.endswith(".yaml") and name not in _VERBATIM_ARTIFACT_FILES:
-            content = sanitize_yaml(content)
-        path = out / name
-        # Stage on the same filesystem so publication is a single operation.
-        with TemporaryDirectory(dir=out) as staging:
-            staged = Path(staging) / name
-            staged.write_text(content, encoding="utf-8")
+        # Recheck after staging because another writer may have finished.
+        with _publish_lock:
+            existing = []
+            for name in files:
+                path = out / name
+                try:
+                    mode = path.lstat().st_mode
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(mode):
+                    raise FileExistsError(f"Refusing to publish through symlink: {path}")
+                existing.append(path)
+            if existing and not overwrite:
+                names = ", ".join(p.name for p in existing)
+                raise FileExistsError(
+                    f"Artifact(s) already exist: {names}. Use overwrite=True to replace."
+                )
+            for path in existing:
+                if path not in written:
+                    raise ValueError(f"Incomplete replacement would retain stale {path.name}")
+
+            # Keep the old files available until every replacement succeeds.
+            backup = stage / "previous"
+            backup.mkdir()
+            for path in existing:
+                _prepare_replacement(stage / path.name, path, backup / path.name)
+
+            published = []
             try:
-                _publish_new(staged, path)
-            except FileExistsError:
-                if not overwrite:
-                    raise
-                _replace_existing(staged, path)
-        written.append(path)
+                for path in written:
+                    staged = stage / path.name
+                    if path in existing:
+                        staged.replace(path)
+                    else:
+                        try:
+                            _publish_new(staged, path)
+                        except FileExistsError:
+                            if not overwrite:
+                                raise
+                            # A competing creator won after the preflight check.
+                            _prepare_replacement(staged, path, backup / path.name)
+                            existing.append(path)
+                            staged.replace(path)
+                    published.append(path)
+            except BaseException:
+                for path in reversed(published):
+                    if path in existing:
+                        (backup / path.name).replace(path)
+                    else:
+                        path.unlink()
+                raise
 
     return written

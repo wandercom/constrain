@@ -158,8 +158,15 @@ def archive_artifacts(
         slug = datetime.fromtimestamp(mtime).strftime("%Y%m%d-%H%M%S")
 
     archive_base.mkdir(parents=True, exist_ok=True)
-    subdir = _unique_dir(archive_base, slug)
-    subdir.mkdir(parents=True, exist_ok=True)
+    while True:
+        subdir = _unique_dir(archive_base, slug)
+        try:
+            subdir.mkdir()
+            break
+        except FileExistsError:
+            # Another writer may have claimed this slug since the lookup.
+            if not subdir.is_dir():
+                raise
 
     archived: list[tuple[Path, Path]] = []
     for path in existing:
