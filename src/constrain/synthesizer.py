@@ -1,11 +1,16 @@
-"""Artifact generation: parsing LLM synthesis output and writing files."""
+"""Parse synthesis output and publish each artifact only after writing it in full."""
 
 from __future__ import annotations
 
+import ctypes
+import errno
+import os
 import re
+import stat
+import sys
 from dataclasses import dataclass
 from pathlib import Path
-from shutil import copymode
+from shutil import copy2
 from tempfile import TemporaryDirectory
 from threading import Lock
 
@@ -317,6 +322,104 @@ _OPTIONAL_ARTIFACT_FILES = {
 _VERBATIM_ARTIFACT_FILES = {"boundary_register.yaml"}
 
 
+def _links_unsupported(exc: OSError) -> bool:
+    return (
+        exc.errno in (errno.ENOTSUP, errno.EPERM, errno.ENOSYS, errno.EINVAL)
+        or getattr(exc, "winerror", None) in (1, 50)
+    )
+
+
+def _publish_new(staged: Path, path: Path) -> None:
+    """Publish without replacing a competing creator, even without hard links."""
+    try:
+        path.hardlink_to(staged)
+        return
+    except OSError as exc:
+        if not _links_unsupported(exc):
+            raise
+        if os.name == "nt":
+            staged.rename(path)  # Windows rename refuses existing destinations.
+            return
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform == "darwin":
+            # renamex_np with RENAME_EXCL
+            result = libc.renamex_np(os.fsencode(staged), os.fsencode(path), 4)
+        elif sys.platform == "linux" and hasattr(libc, "renameat2"):
+            # AT_FDCWD, RENAME_NOREPLACE
+            result = libc.renameat2(-100, os.fsencode(staged), -100, os.fsencode(path), 1)
+        else:
+            raise
+        if result:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), path) from exc
+
+
+def _has_acl(path: Path) -> bool:
+    """Refuse unknown access controls instead of silently dropping them."""
+    if sys.platform == "linux":
+        try:
+            os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno in (errno.ENODATA, errno.ENOTSUP):
+                return False
+            raise
+        return True
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.acl_get_link_np.restype = ctypes.c_void_p
+        acl = libc.acl_get_link_np(os.fsencode(path), 0x100)  # ACL_TYPE_EXTENDED
+        if acl:
+            libc.acl_free(ctypes.c_void_p(acl))
+            return True
+        code = ctypes.get_errno()
+        if code == errno.ENOENT:  # Darwin also returns ENOENT for no ACL.
+            path.lstat()
+            return False
+        raise OSError(code, os.strerror(code), path)
+    return True
+
+
+def _windows_security(path: Path) -> bytes:
+    # Compare self-relative owner, group and discretionary ACL descriptors.
+    get_security = ctypes.WinDLL("advapi32", use_last_error=True).GetFileSecurityW
+    size = ctypes.c_ulong()
+    get_security(str(path), 7, None, 0, ctypes.byref(size))
+    if not size.value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    data = ctypes.create_string_buffer(size.value)
+    if not get_security(str(path), 7, data, size.value, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return data.raw
+
+
+def _prepare_replacement(staged: Path, path: Path, backup: Path) -> None:
+    """Check access controls and save the current file for rollback."""
+    current = path.lstat()
+    if not stat.S_ISREG(current.st_mode):
+        raise FileExistsError(f"Cannot replace non-regular artifact: {path}")
+    # Directory write access alone can allow replacing a read-only file.
+    if not current.st_mode & stat.S_IWUSR:
+        raise PermissionError(f"Cannot overwrite read-only artifact: {path}")
+    if os.name == "nt":
+        safe = _windows_security(path) == _windows_security(staged)
+    else:
+        new = staged.stat()
+        safe = (
+            (new.st_uid, new.st_gid) == (current.st_uid, current.st_gid)
+            and not _has_acl(path)
+            and not _has_acl(staged)
+        )
+    if not safe:
+        raise PermissionError(f"Cannot preserve ownership or ACL for {path}")
+    staged.chmod(current.st_mode & 0o777)
+    try:
+        backup.hardlink_to(path)
+    except OSError as exc:
+        if not _links_unsupported(exc):
+            raise
+        copy2(path, backup)
+
+
 _publish_lock = Lock()
 
 
@@ -332,7 +435,8 @@ def write_artifacts(
 ) -> list[Path]:
     """Write all artifacts to output_dir.
 
-    Returns list of paths written.
+    Stage the full set, publish each file atomically, and roll back earlier
+    publications if a later file fails. Returns the list of paths written.
     """
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -360,7 +464,16 @@ def write_artifacts(
 
         # Recheck after staging because another writer may have finished.
         with _publish_lock:
-            existing = [out / name for name in files if (out / name).exists()]
+            existing = []
+            for name in files:
+                path = out / name
+                try:
+                    mode = path.lstat().st_mode
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(mode):
+                    raise FileExistsError(f"Refusing to publish through symlink: {path}")
+                existing.append(path)
             if existing and not overwrite:
                 names = ", ".join(p.name for p in existing)
                 raise FileExistsError(
@@ -374,13 +487,24 @@ def write_artifacts(
             backup = stage / "previous"
             backup.mkdir()
             for path in existing:
-                (backup / path.name).hardlink_to(path)
-                copymode(path, stage / path.name)
+                _prepare_replacement(stage / path.name, path, backup / path.name)
 
             published = []
             try:
                 for path in written:
-                    (stage / path.name).replace(path)
+                    staged = stage / path.name
+                    if path in existing:
+                        staged.replace(path)
+                    else:
+                        try:
+                            _publish_new(staged, path)
+                        except FileExistsError:
+                            if not overwrite:
+                                raise
+                            # A competing creator won after the preflight check.
+                            _prepare_replacement(staged, path, backup / path.name)
+                            existing.append(path)
+                            staged.replace(path)
                     published.append(path)
             except BaseException:
                 for path in reversed(published):
