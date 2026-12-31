@@ -284,6 +284,154 @@ def test_revision_exports_only_replacement(project: _Project, action: str) -> No
     assert OLD not in TASK.read_text(encoding="utf-8")
 
 
+def _export_revision(
+    project: _Project, briefing: str, items: tuple[str, ...] = (OLD,)
+) -> str:
+    session = Session(
+        posture=Posture.critic, phase=Phase.synthesize,
+        problem_model=ProblemModel(acceptance_criteria=list(items)),
+    )
+    draft = _artifacts(items)
+    revised = draft.replace(_briefing(items), briefing, 1)
+    replies = _Replies(session, [draft, revised], "Revise the Done When section.")
+    ConversationEngine(session, project.manager, backend=replies, io=replies).run_session()
+    saved = project.manager.load(session.id)
+    assert saved.phase == Phase.complete
+    assert saved.prompt_md == briefing.strip()
+    result = CliRunner().invoke(cli, ["export", "-f", "pact"])
+    assert result.exit_code == 0, result.output
+    return TASK.read_bytes().decode()
+
+
+@pytest.mark.parametrize(
+    ("briefing", "expected"),
+    [
+        pytest.param(
+            f"## Done When\n- {NEW}\n## Notes\n- Archive drafts.",
+            f"- {NEW}", id="peer-heading",
+        ),
+        pytest.param(
+            f"## Done When\n- {NEW}\n### Ordering\n- List drafts in order.\n"
+            "## Notes\n- Archive drafts.",
+            f"- {NEW}\n### Ordering\n- List drafts in order.", id="nested-heading",
+        ),
+        pytest.param(
+            f"## Done When\n- {NEW}\n\n<!--\n## Done When\n- Hidden draft.\n-->",
+            f"- {NEW}", id="commented-draft",
+        ),
+        pytest.param(
+            f"Done When\n---------\n- {NEW}",
+            f"- {NEW}", id="underlined-title",
+        ),
+        pytest.param(
+            f"## Done When\n- {NEW}\n\nNotes\n=====\n- Archive drafts.",
+            f"- {NEW}", id="underlined-boundary",
+        ),
+        pytest.param(
+            f"  aCCEPTANCE\tCriteria:\r\n  ===\r\nOrdering\r\n---\r\n- {NEW}\r\n"
+            "  # Notes\r\n- Archive drafts.",
+            f"Ordering\r\n---\r\n- {NEW}", id="underlined-subsection",
+        ),
+        pytest.param(
+            f"## Done When\n- {NEW}\n---\n- {LITERAL}\nNotes\n---\n- Archive drafts.",
+            f"- {NEW}\n---\n- {LITERAL}", id="thematic-break-after-bullet",
+        ),
+        pytest.param(
+            f"### DONE   WHEN: ###\n- {NEW}\n  <!-- draft\n# Notes\n~~~\n-->\n"
+            f"- {LITERAL}\n## Notes\n- Archive drafts.",
+            f"- {NEW}\n- {LITERAL}", id="commented-boundary-and-fence",
+        ),
+        pytest.param(
+            "# Drafts\n<!--\n## Acceptance Criteria\n- Hidden draft.\n-->",
+            f"- {OLD}", id="only-commented-heading",
+        ),
+        pytest.param(
+            f"## Done When <!-- final -->\n- {NEW}\n<!-- note --> <!-- draft\n"
+            "Acceptance Criteria\n---\n- Hidden draft.\n-->",
+            f"- {NEW}", id="adjacent-comments",
+        ),
+        pytest.param(
+            f"## Done When\n- {NEW}\n- Keep `<!--` and `-->`.\n"
+            "Notes <!--\n## Done When\n- Hidden draft.\n-->",
+            f"- {NEW}\n- Keep `<!--` and `-->`.\nNotes ", id="inline-comment",
+        ),
+        pytest.param(
+            f"## Done When\n- {LITERAL}<!-- draft\n## Done When\n- {OLD}\n-->\n## Notes",
+            f"- {LITERAL}", id="literal-backticks-before-comment",
+        ),
+        pytest.param(
+            f"<!-- draft \\-->\n## Done When\n- {NEW}\n## Notes",
+            f"- {NEW}", id="backslash-inside-comment",
+        ),
+        pytest.param(
+            f"Acceptance\nCriteria\n---\n- {NEW}\n\nGeneral\nNotes\n---\n- Archive drafts.",
+            f"- {NEW}", id="multiline-underlined-headings",
+        ),
+        pytest.param(
+            f"Done When\n---\n---\n- {NEW}",
+            f"---\n- {NEW}", id="rule-after-underline",
+        ),
+        pytest.param(
+            f"## Done When\n- {NEW}\n\n***\n---\n- {LITERAL}\n## Notes",
+            f"- {NEW}\n\n***\n---\n- {LITERAL}", id="consecutive-rules",
+        ),
+        pytest.param(
+            f"## Done When\n- Type <!-- to start a comment.\n- {NEW}\n## Notes",
+            f"- Type <!-- to start a comment.\n- {NEW}", id="literal-opener",
+        ),
+        pytest.param(
+            f"## Done When\n- {OLD}\n## Acceptance Criteria\n- {NEW}\n## Notes",
+            f"- {NEW}", id="replacement-after-original",
+        ),
+        pytest.param(
+            f"## Done When\n- {NEW}\n- {OLD}",
+            f"- {NEW}\n- {OLD}", id="original-is-only-a-suffix",
+        ),
+        pytest.param(
+            "# Drafts\n````markdown\n<!--\n## Done When\n```\n- Hidden draft.\n````\n"
+            f"## Done When\n- {NEW}\n~~~\nNotes\n---\n~~~\n## Notes",
+            f"- {NEW}\n~~~\nNotes\n---\n~~~", id="fenced-examples",
+        ),
+    ],
+)
+def test_export_uses_visible_criteria(project: _Project, briefing: str, expected: str) -> None:
+    task = _export_revision(project, briefing)
+    section = task.partition("## Acceptance Criteria\n\n")[2]
+    assert section.partition("\n\n## Boundary Register")[0] == expected
+
+
+@pytest.mark.parametrize("title", ["## Done When", "Acceptance Criteria\n---"])
+def test_empty_revision_does_not_restore_interview(project: _Project, title: str) -> None:
+    task = _export_revision(project, f"{title}\n<!-- draft\n- {OLD}\n-->\n## Notes\n- Archive.")
+    assert "## Acceptance Criteria" not in task
+    assert OLD not in task
+
+
+@pytest.mark.parametrize("with_notes", [False, True])
+@pytest.mark.parametrize(
+    "item",
+    [
+        "Keep the heading:\n## Notes\n- Literal text.",
+        "Keep the heading:\n## Done When\n- Literal text.",
+        "Keep the heading:\nNotes\n-----\n- Literal text.",
+        "Keep this comment:\n<!-- sample -->",
+        "Keep this marker:\n~~~",
+        "Keep trailing spaces.  ",
+        "Keep a line break.\n",
+        "Keep a line break.\r",
+        "Keep a line break.\r\n",
+        "",
+    ],
+)
+def test_unchanged_interview_preserves_literal_markdown(
+    project: _Project, item: str, with_notes: bool
+) -> None:
+    bullets = f"- {OLD}\n- {item}"
+    notes = "\n\n## Notes\n- Archive drafts." if with_notes else ""
+    task = _export_revision(project, f"## Done When\n\n{bullets}{notes}", (OLD, item))
+    assert f"## Acceptance Criteria\n\n{bullets}\n\n## Boundary Register" in task
+
+
 def test_backticks_survive_retraction_save_and_export(project: _Project) -> None:
     project.step("literal")
     project.step("export")
@@ -340,8 +488,7 @@ def test_failed_export_preserves_both_targets(project: _Project, action: str) ->
     assert not ARCHIVE.exists()
 
 
-@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4, 5, 10, 17, 40, 58])
-def test_revised_criteria_sequences(
+def _run_sequence(
     project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int
 ) -> None:
     actions = Random(seed).choices(list(ODDS), weights=list(ODDS.values()), k=50)
@@ -351,12 +498,51 @@ def test_revised_criteria_sequences(
         trace.append(action)
         try:
             project.step(action)
-        except (AssertionError, ValueError) as error:
-            failures.append(f"seed {seed} step {step} ({', '.join(trace)}): {error}")
+        except Exception as error:
+            failures.append(
+                f"seed {seed} step {step} ({', '.join(trace)}): {type(error).__name__}: {error}"
+            )
+            if step == len(actions):
+                break
             # Continue the same draws without cascading from an unreadable session.
-            fresh = tmp_path / str(step)
-            fresh.mkdir()
-            monkeypatch.chdir(fresh)
-            project = _Project()
+            try:
+                fresh = tmp_path / str(step)
+                fresh.mkdir()
+                monkeypatch.chdir(fresh)
+                project = _Project()
+            except Exception as restart:
+                failures.append(f"Could not start a fresh project: {restart}")
+                raise AssertionError("\n".join(failures)) from restart
             trace.clear()
     assert not failures, "\n".join(failures)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4, 5, 10, 17, 40, 58])
+def test_revised_criteria_sequences(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    _run_sequence(project, tmp_path, monkeypatch, seed)
+
+
+@pytest.mark.parametrize("error", [ValueError("bad session"), RuntimeError("save failed")])
+def test_sequence_failures_report_action_prefix(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    with patch.object(_Project, "step", side_effect=[None, error] + [None] * 48) as steps:
+        with pytest.raises(AssertionError, match=r"seed 17 step 2 \(revise, export\)") as failure:
+            _run_sequence(project, tmp_path, monkeypatch, 17)
+    assert str(error) in str(failure.value)
+    assert steps.call_count == 50
+
+
+def test_failed_restart_keeps_action_trace(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with (
+        patch.object(_Project, "step", side_effect=[None, RuntimeError("save failed")]),
+        patch.object(Path, "mkdir", side_effect=OSError("restart failed")),
+        pytest.raises(AssertionError, match=r"seed 17 step 2 \(revise, export\)") as failure,
+    ):
+        _run_sequence(project, tmp_path, monkeypatch, 17)
+    assert "save failed" in str(failure.value)
+    assert "restart failed" in str(failure.value)
