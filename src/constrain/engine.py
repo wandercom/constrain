@@ -437,12 +437,11 @@ class ConversationEngine:
             questions.extend(notes)
             update = {**update, "boundary_register": anchored}
         before = set(pm.open_questions)
-        pm.apply_update(update)
+        # A document or interview reply may report just one side of a boundary.
+        pm.apply_update(update, preserve_omitted_sides=True)
         questions.extend(unverified_questions(pm.boundary_register))
 
-        # Boundary questions ("Boundary <id>: <party> (<role>) ...") are kept
-        # only while that side/counterpart is still unresolved, one per key.
-        # Plain questions are deduplicated by their full text.
+        # Only generated questions have a key distinct from their full text.
         unresolved = unresolved_question_keys(pm.boundary_register)
         literals = {
             f"Boundary {entry.id}: {side.party} ({side.role})": json.dumps(side.value)
@@ -451,15 +450,13 @@ class ConversationEngine:
         }
 
         def keep(q: str) -> bool:
-            if not q.startswith("Boundary "):
-                return True
             key = question_key(q)
-            if key not in unresolved:
-                return False
-            if key not in literals:
-                return True  # Missing counterpart.
-            literal = literals[key]
-            return q.startswith((f"{key} value {literal} ", f"{key} uses {literal} "))
+            if isinstance(key, str):
+                return True
+            side, literal = key
+            if not literal:  # Missing counterpart.
+                return key in unresolved
+            return literals.get(side) == literal
 
         pm.open_questions[:] = [q for q in pm.open_questions if keep(q)]
         seen = {question_key(q) for q in pm.open_questions}
@@ -715,22 +712,23 @@ class ConversationEngine:
 
         Returns (display_text, model_update, ready_to_proceed).
         """
-        # Find last ```json ... ``` block
-        pattern = r"```json\s*\n(.*?)```"
-        matches = list(re.finditer(pattern, raw, re.DOTALL))
-
+        # Decode the final payload before looking for its fence. A literal
+        # newline after the opening marker cannot occur inside a JSON string.
+        matches = list(re.finditer(r"```json[ \t]*\r?\n\s*", raw))
         if not matches:
             return raw.strip(), {}, False
 
         last_match = matches[-1]
-        json_str = last_match.group(1).strip()
-        display = (raw[: last_match.start()] + raw[last_match.end() :]).strip()
-
         try:
-            data = json.loads(json_str)
+            data, end = json.JSONDecoder().raw_decode(raw, last_match.end())
         except json.JSONDecodeError:
             return raw.strip(), {}, False
 
+        closing = re.match(r"\s*```", raw[end:])
+        if not closing or not isinstance(data, dict):
+            return raw.strip(), {}, False
+
+        display = (raw[: last_match.start()] + raw[end + closing.end() :]).strip()
         ready = bool(data.get("ready_to_proceed", False))
         update = data.get("problem_model_update", {})
         if not isinstance(update, dict):

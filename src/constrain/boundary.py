@@ -554,6 +554,7 @@ def anchor_boundary_update(
             out.append(item)  # let typed validation reject it
             continue
         entry = dict(item)
+        entry_questions: list[str] = []
         sides = []
         for side in entry["sides"]:
             if not isinstance(side, dict):
@@ -578,7 +579,7 @@ def anchor_boundary_update(
                     if rec is not None:
                         anchored.append(rec.model_dump(mode="json"))
                     else:
-                        questions.append(
+                        entry_questions.append(
                             f"Boundary {entry.get('id', '?')}: {side.get('party', '?')} "
                             f"({side.get('role', '?')}) value {json.dumps(value)} is UNVERIFIED — "
                             f"{reason}. Where exactly is it recorded?"
@@ -587,13 +588,33 @@ def anchor_boundary_update(
             sides.append(side)
         entry["sides"] = sides
         out.append(entry)
+        if entry_questions:
+            try:
+                BoundaryEntry.model_validate(entry)
+            except ValidationError:
+                # The model reports the rejection. There is no side to verify.
+                continue
+            questions.extend(entry_questions)
     return out, questions
 
 
-def question_key(question: str) -> str:
-    """Dedup key: "Boundary <id>: <party> (<role>)" for boundary questions, else the text."""
-    if question.startswith("Boundary ") and ") " in question:
-        return question.split(") ", 1)[0] + ")"
+def question_key(question: str) -> str | tuple[str, str]:
+    """Key generated questions by side and literal, and plain questions by full text."""
+    # Failed citations and missing records ask about the same literal in different words.
+    side = re.match(
+        r'^(Boundary [\w.-]+: .+? \(\w+\)) (?:uses|value) ("(?:[^"\\]|\\.)*") '
+        r'(?:— UNVERIFIED: no record cited\.|is UNVERIFIED — )',
+        question,
+        re.DOTALL,
+    )
+    if side:
+        return side[1], side[2]
+    counterpart = re.match(
+        r"^(Boundary [\w.-]+: counterpart \([\w/]+\)) — UNVERIFIED: one-sided entry\.",
+        question,
+    )
+    if counterpart:
+        return counterpart[1], ""
     return question
 
 
@@ -632,5 +653,5 @@ def unverified_questions(entries: Iterable[BoundaryEntry]) -> list[str]:
     return qs
 
 
-def unresolved_question_keys(entries: Iterable[BoundaryEntry]) -> set[str]:
+def unresolved_question_keys(entries: Iterable[BoundaryEntry]) -> set[str | tuple[str, str]]:
     return {question_key(q) for q in unverified_questions(entries)}
