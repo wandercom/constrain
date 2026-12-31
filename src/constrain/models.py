@@ -304,7 +304,7 @@ class ProblemModel(BaseModel):
                 for item in items:
                     if isinstance(item, str) and item not in current:
                         current.append(item)
-                    elif isinstance(item, dict):
+                    elif key == "failure_modes" and isinstance(item, dict):
                         current.append(item)
 
     def _apply_boundary_update(

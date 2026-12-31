@@ -123,6 +123,128 @@ def parse_synthesis_output(raw: str) -> SynthesisArtifacts:
     )
 
 
+# Quotes, list items and thematic breaks cannot be Setext heading text.
+_NON_PARAGRAPH = re.compile(
+    r" {0,3}(?:>|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|([*_-])(?:[ \t]*\1){2,}[ \t]*$)"
+)
+
+
+def _strip_html_comments(line: str, in_comment: bool, last_close: int) -> tuple[str, bool]:
+    """Remove HTML comments while leaving escaped markers and inline code alone."""
+    visible = []
+    start = 0
+    first_text = len(line) - len(line.lstrip(" \t"))
+    # Unmatched backticks are literal. Only a run of equal length closes code.
+    last_ticks = {run[0]: run.start() for run in re.finditer(r"`+", line)}
+    ticks = ""
+    for token in re.finditer(r"\\[\\`<]|`+|<!--|-->", line):
+        marker = token[0]
+        if in_comment:
+            if marker == "-->":
+                in_comment = False
+                start = token.end()
+        elif marker.startswith("`"):
+            if ticks == marker:
+                ticks = ""
+            elif not ticks and token.start() < last_ticks.get(marker, -1):
+                ticks = marker
+        elif not ticks and marker == "<!--" and (
+            token.start() < last_close or token.start() == first_text
+        ):
+            # An unfinished block comment runs to EOF. An inline opener
+            # without a closing marker is ordinary text.
+            visible.append(line[start:token.start()])
+            in_comment = True
+    if not in_comment:
+        visible.append(line[start:])
+    return "".join(visible), in_comment
+
+
+def render_pact_criteria(prompt_md: str, interview: list[str]) -> str:
+    """Use the accepted briefing's criteria, which a revision can replace."""
+    original = "\n".join(f"- {item}" for item in interview)
+    trimmed = original.rstrip()
+    prompt_end = len(prompt_md.rstrip())
+    last_close = prompt_md.rfind("-->")
+    literal_end = 0
+    lines: list[str] = []
+    start = end = paragraph = None
+    level = 0
+    fence = ""
+    comment = False
+    for row in re.finditer(r"([^\r\n]*)(\r\n?|\n|$)", prompt_md):
+        line, ending = row.groups()
+        # A copied list may itself contain literal headings, fences or comments.
+        # Synthesis strips trailing whitespace only at the end of the briefing.
+        if start == len(lines) and original and not comment:
+            if not line.strip(" \t"):
+                continue
+            offset = row.start()
+            if offset + len(trimmed) == prompt_end and prompt_md.startswith(trimmed, offset):
+                return original
+            limit = offset + len(original)
+            if prompt_md.startswith(original, offset) and prompt_md.startswith(
+                ("\r", "\n"), limit
+            ):
+                literal_end = limit
+        if row.start() < literal_end:
+            lines.append(row[0])
+            continue
+
+        marker = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip(" \t"):
+                fence = ""
+            lines.append(row[0])
+            continue
+        if not comment and marker and (marker[1].startswith("~") or "`" not in marker[2]):
+            fence = marker[1]
+        if fence or (not comment and re.match(r" {4}| {0,3}\t", line)):
+            paragraph = None
+            lines.append(row[0])
+            continue
+
+        if comment or "<!--" in line:
+            line, comment = _strip_html_comments(line, comment, last_close - row.start())
+            if not line.strip():
+                paragraph = None
+                continue
+
+        index = len(lines)
+        lines.append(line + ending)
+        heading = re.fullmatch(r" {0,3}(#{1,6})(?:[ \t]+(.*))?", line)
+        underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
+        if heading:
+            depth, text = len(heading[1]), heading[2] or ""
+        elif underline and paragraph is not None:
+            # A Setext heading spans the preceding paragraph and its underline.
+            depth = 1 if underline[1].startswith("=") else 2
+            text = "".join(lines[paragraph:index]).rstrip()
+            index = paragraph
+        else:
+            if not line.strip() or underline or _NON_PARAGRAPH.match(line):
+                paragraph = None
+            elif paragraph is None:
+                paragraph = index
+            continue
+        paragraph = None
+
+        if start is not None and end is None:
+            if depth > level:
+                continue
+            end = index
+        title = " ".join(text.rstrip(" \t:#").lower().split())
+        if title in ("done when", "acceptance criteria"):
+            start, end, level = len(lines), None, depth
+
+    if start is None:
+        return original
+    section = "".join(lines[start:end]).strip("\r\n")
+    if section == original.rstrip("\r\n"):
+        return original
+    return section if section.strip() else ""
+
+
 def sanitize_yaml(content: str) -> str:
     """Fix common LLM YAML generation mistakes before parsing.
 
