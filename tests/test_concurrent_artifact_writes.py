@@ -12,6 +12,7 @@ from threading import Event, current_thread
 from unittest import TestCase
 from unittest.mock import patch
 
+from constrain import synthesizer
 from constrain.synthesizer import write_artifacts
 
 
@@ -20,18 +21,19 @@ class TestConcurrentArtifactWrites(TestCase):
         paths = [out / "prompt.md", out / "constraints.yaml"]
         overwrite = action != "exclusive"
         paused = Event()
+        ready = Event()
         resume = Event()
         original_open = Path.open
 
         def pause() -> None:
             paused.set()
-            if not resume.wait(5):
-                raise TimeoutError("Second writer did not finish")
+            ready.set()
+            resume.wait()
 
         @contextmanager
         def controlled_open(path, *args, **kwargs):
-            # Stop after preflight but before truncation for the late creator
-            # and the interrupted writer. Only the short overwrite holds an
+            # Pause before opening the staged file for exclusive creation
+            # and interruption. Only the short overwrite holds an
             # open descriptor while the long writer publishes.
             if action != "overlap":
                 pause()
@@ -58,8 +60,11 @@ class TestConcurrentArtifactWrites(TestCase):
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             short = pool.submit(short_writer)
+            # Wake the reader even if the writer exits before opening the file.
+            short.add_done_callback(lambda _: ready.set())
             try:
-                self.assertTrue(paused.wait(5), "First writer did not reach open")
+                ready.wait()
+                self.assertTrue(paused.is_set(), "First writer did not reach open")
                 if action == "overlap":
                     self.assertFalse(paths[0].exists(), "Reader saw an unfinished prompt")
                 result = write_artifacts("BBBBBBBB", "- BBBBBBBB", out, overwrite=overwrite)
@@ -126,6 +131,31 @@ class TestConcurrentArtifactWrites(TestCase):
             self.assertEqual(prompt.read_bytes(), b"BBBBBBBB")
             if os.name == "posix":
                 self.assertEqual(S_IMODE(prompt.stat().st_mode), 0o600)
+
+    def test_exclusive_conflict_after_preflight(self) -> None:
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback), TemporaryDirectory() as directory:
+                out = Path(directory)
+                prompt = out / "prompt.md"
+                link = Path.hardlink_to
+
+                def race(path, staged):
+                    if path == prompt:
+                        path.write_bytes(b"AA")
+                    if fallback:
+                        raise OSError(errno.ENOTSUP, "unsupported")
+                    link(path, staged)
+
+                with patch.object(Path, "hardlink_to", race):
+                    with self.assertRaises(FileExistsError):
+                        write_artifacts("BBBBBBBB", "- BBBBBBBB", out, overwrite=False)
+                self.assertEqual(list(out.iterdir()), [prompt])
+                self.assertEqual(prompt.read_bytes(), b"AA")
+
+                prompt.unlink()
+                paths = write_artifacts("BBBBBBBB", "- BBBBBBBB", out, overwrite=False)
+                self.assertEqual(paths, [prompt, out / "constraints.yaml"])
+                self.assertEqual([p.read_bytes() for p in paths], [b"BBBBBBBB", b"- BBBBBBBB"])
 
     def test_read_only_prompt_rejects_overwrite(self) -> None:
         with TemporaryDirectory() as directory:
@@ -198,10 +228,30 @@ class TestConcurrentArtifactWrites(TestCase):
             link = out / "constraints.yaml"
             link.symlink_to(out / "missing")
             for overwrite in (False, True):
-                with self.assertRaises(FileExistsError):
-                    write_artifacts("AA", "- AA", out, overwrite=overwrite)
+                with patch.object(
+                    synthesizer, "_publish_new", wraps=synthesizer._publish_new
+                ) as publish:
+                    with self.assertRaises(FileExistsError):
+                        write_artifacts("AA", "- AA", out, overwrite=overwrite)
+                    publish.assert_not_called()
                 self.assertEqual(list(out.iterdir()), [link])
                 self.assertTrue(link.is_symlink())
+
+            link.unlink()
+            self.assertEqual(write_artifacts("AA", "- AA", out), [out / "prompt.md", link])
+
+    def test_scheduling_delay_does_not_fail_publication(self) -> None:
+        class DelayedEvent(Event):
+            def wait(self, timeout=None):
+                if timeout is not None:
+                    raise AssertionError("Writer coordination depends on a deadline")
+                return super().wait()
+
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            self._exercise(out / "control", "overlap")
+            with patch(f"{__name__}.Event", DelayedEvent):
+                self._exercise(out / "delayed", "overlap")
 
     def test_seeded_publication(self) -> None:
         for seed in range(10):
