@@ -14,7 +14,7 @@ from constrain.cli import cli
 from constrain.engine import ConversationEngine
 from constrain.models import Message, Phase, Posture, Session
 from constrain.session import SessionManager
-from constrain.synthesizer import validate_yaml_content
+from constrain.synthesizer import validate_yaml_content, write_artifacts
 
 START = datetime(2025, 1, 1, tzinfo=timezone.utc)
 SEASONS = ("Winter", "Summer")
@@ -61,7 +61,7 @@ def _files() -> dict[str, bytes]:
 def _action(
     project: SessionManager, action: str, order: tuple[str, ...] = SEASONS,
     omitted: str = "", step: int = 0,
-) -> None:
+) -> str:
     transcript = []
     lines = []
     for season in order:
@@ -108,7 +108,7 @@ def _action(
         assert saved.synthesis_error
         assert project.find_latest_incomplete().id == session.id
         assert published == previous
-        return
+        return session.id
 
     assert result.exit_code == 0, result.output
     assert saved.phase == Phase.complete
@@ -134,6 +134,7 @@ def _action(
     assert {name: yaml.safe_load(text) for name, text in stored.items()} == expected
     assert {name: yaml.safe_load(published[name]) for name in SECTIONS} == expected
     assert {name: validate_yaml_content(text, name) for name, text in stored.items()} == expected
+    return session.id
 
 
 @pytest.mark.parametrize("action", FAILURES)
@@ -152,9 +153,68 @@ def test_literal_notes_survive_validation() -> None:
     }
 
 
+def _check_notes(tmp_path: Path, text: str, expected: dict) -> None:
+    assert validate_yaml_content(text, "constraints.yaml") == expected
+    write_artifacts("# Textiles", text, tmp_path)
+    assert yaml.safe_load((tmp_path / "constraints.yaml").read_bytes()) == expected
+
+
+@pytest.mark.parametrize("note", [
+    "Season: Winter: wool",
+    "!Important: no bleach",
+    '!!bool "Wash: cold"',
+    '!!int "Size: large"',
+    '!!timestamp "Season: Winter"',
+])
+def test_unquoted_notes_are_repaired(tmp_path: Path, note: str) -> None:
+    text = f"constraints: []\nnotes: {note}"
+    _check_notes(tmp_path, text, {"constraints": [], "notes": note})
+
+
+@pytest.mark.parametrize("care", ["Wash: cold", "!Important: no bleach"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_repair_preserves_literal_notes(tmp_path: Path, care: str, newline: str) -> None:
+    text = newline.join([
+        f"care: {care}", "notes: |-", "  Season: Winter: wool", "  Season: Summer: linen",
+    ])
+    _check_notes(tmp_path, text, {
+        "care": care, "notes": "Season: Winter: wool\nSeason: Summer: linen",
+    })
+
+
+def test_repair_after_folded_notes(tmp_path: Path) -> None:
+    text = "notes: >-\n  Season: Winter: wool\n  Season: Summer: linen\ncare: Wash: cold"
+    _check_notes(tmp_path, text, {
+        "notes": "Season: Winter: wool Season: Summer: linen", "care": "Wash: cold",
+    })
+
+
+@pytest.mark.parametrize("text, notes", [
+    ('notes: !!str "Season: Winter: wool"', "Season: Winter: wool"),
+    (
+        "notes: >-\n  Season: Winter: wool\n  Season: Summer: linen",
+        "Season: Winter: wool Season: Summer: linen",
+    ),
+    (
+        "notes: |-\u2028  Season: Winter: wool\u2028  Season: Summer: linen",
+        "Season: Winter: wool\u2028Season: Summer: linen",
+    ),
+])
+def test_valid_note_styles_are_preserved(tmp_path: Path, text: str, notes: str) -> None:
+    _check_notes(tmp_path, text, {"notes": notes})
+
+
+def test_writing_literal_notes_does_not_require_numeric_conversion(tmp_path: Path) -> None:
+    text = "notes: |-\n  Season: Winter: wool\ncode: " + "9" * 5000
+    write_artifacts("# Textiles", text, tmp_path)
+    assert (tmp_path / "constraints.yaml").read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("publish_again", [False, True])
 @pytest.mark.parametrize("rollback", [False, True])
 def test_resume_after_clock_change(
     project: SessionManager, monkeypatch: pytest.MonkeyPatch, rollback: bool,
+    publish_again: bool,
 ) -> None:
     # Seed 0 starts with a failure, a publication, then another failure.
     clock = Mock()
@@ -164,10 +224,14 @@ def test_resume_after_clock_change(
     clock.now.return_value = START + timedelta(milliseconds=100)
     _action(project, "literal", SEASONS[::-1], "Summer", 1)
     clock.now.return_value = START + timedelta(milliseconds=200, seconds=-1 if rollback else 0)
-    _action(project, "failed repair", SEASONS[::-1], "Summer", 2)
+    failed_id = _action(project, "failed repair", SEASONS[::-1], "Summer", 2)
+    if publish_again:
+        # A later completed interview must leave the failed repair resumable.
+        clock.now.return_value = START + timedelta(seconds=3)
+        _action(project, "literal", step=3)
     latest = project.find_latest_incomplete()
     assert latest is not None
-    assert latest.created_at == clock.now.return_value.isoformat()
+    assert latest.id == failed_id
     assert [a["text"] for a in latest.synthesis_attempts] == [INVALID, INVALID]
 
 
