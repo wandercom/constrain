@@ -22,7 +22,6 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from pathlib import Path
-from tempfile import mkdtemp
 
 _STAGING_PREFIX = ".archive-"
 
@@ -106,13 +105,11 @@ def extract_slug(path: Path) -> str:
 
 
 def _unique_dir(parent: Path, slug: str) -> Path:
-    """Find a unique subdirectory: parent/slug, parent/slug-2, ..."""
-    candidate = parent / slug
-    if not candidate.exists():
-        return candidate
-    for i in range(2, 10000):
-        candidate = parent / f"{slug}-{i}"
-        if not candidate.exists():
+    """Find a slug that is neither published nor being staged."""
+    for i in range(1, 10000):
+        name = slug if i == 1 else f"{slug}-{i}"
+        candidate = parent / name
+        if not candidate.exists() and not (parent / f"{_STAGING_PREFIX}{name}").exists():
             return candidate
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     return parent / f"{slug}-{ts}"
@@ -161,11 +158,24 @@ def archive_artifacts(
         slug = datetime.fromtimestamp(mtime).strftime("%Y%m%d-%H%M%S")
 
     archive_base.mkdir(parents=True, exist_ok=True)
-    subdir = _unique_dir(archive_base, slug)
-    archived = [(path, subdir / path.name) for path in existing]
+    # Claim the slug without exposing an empty session to readers.
+    while True:
+        subdir = _unique_dir(archive_base, slug)
+        staging = archive_base / f"{_STAGING_PREFIX}{subdir.name}"
+        try:
+            staging.mkdir(mode=0o700)
+        except FileExistsError:
+            # The winning writer may already have renamed its staging directory.
+            if staging.is_file() or staging.is_symlink():
+                raise
+            continue
+        # A competing writer may have finished between lookup and mkdir.
+        if not subdir.exists():
+            break
+        staging.rmdir()
 
     # Stage on the destination filesystem and publish with one directory rename.
-    staging = Path(mkdtemp(prefix=_STAGING_PREFIX, dir=archive_base))
+    archived = [(path, subdir / path.name) for path in existing]
     moved: list[Path] = []
     try:
         for path in existing:

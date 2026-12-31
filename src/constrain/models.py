@@ -212,20 +212,20 @@ class BoundaryRegister(_Strict):
 
 
 def _merge_sides(old: BoundaryEntry, new: BoundaryEntry) -> BoundaryEntry:
-    """Carry records forward for sides whose literal did not change.
+    """Keep omitted sides and carry records forward for unchanged literals.
 
     A model re-stating an entry without its records must not silently erase
     evidence already captured; a changed literal invalidates the old records
     (they attested a different value).
     """
-    old_by_key = {(s.party, s.role): s for s in old.sides}
-    sides = []
+    sides = {(s.party, s.role): s for s in old.sides}
     for side in new.sides:
-        prior = old_by_key.get((side.party, side.role))
+        key = (side.party, side.role)
+        prior = sides.get(key)
         if prior is not None and not side.records and prior.value == side.value:
             side = side.model_copy(update={"records": list(prior.records)})
-        sides.append(side)
-    return new.model_copy(update={"sides": sides})
+        sides[key] = side
+    return new.model_copy(update={"sides": list(sides.values())})
 
 
 def _question_text(item: object) -> str:

@@ -283,16 +283,8 @@ class ConversationEngine:
             raw = self._call_api(system, messages)
             display_text, model_update, ready = self._parse_response(raw)
 
-            # Store full response, display clean text
-            self._add_message("assistant", raw)
-            self._increment_round(phase)
-            self.session_mgr.save(self.session)
-
+            self._record_reply(raw, model_update, phase)
             self.io.display(f"\n{display_text}\n")
-
-            if model_update:
-                self._apply_model_update(model_update)
-                self.session.touch()
 
             current = self._current_rounds(phase)
             if ready and current >= min_rounds:
@@ -446,18 +438,28 @@ class ConversationEngine:
             update = {**update, "boundary_register": anchored}
         before = set(pm.open_questions)
         pm.apply_update(update)
-        for q in pm.open_questions:
-            if q not in before and q.startswith("Rejected boundary entry"):
-                self.io.display(f"  {q}")
         questions.extend(unverified_questions(pm.boundary_register))
 
         # Boundary questions ("Boundary <id>: <party> (<role>) ...") are kept
         # only while that side/counterpart is still unresolved, one per key.
         # Plain questions are deduplicated by their full text.
         unresolved = unresolved_question_keys(pm.boundary_register)
+        literals = {
+            f"Boundary {entry.id}: {side.party} ({side.role})": json.dumps(side.value)
+            for entry in pm.boundary_register
+            for side in entry.sides if not side.records
+        }
 
         def keep(q: str) -> bool:
-            return not q.startswith("Boundary ") or question_key(q) in unresolved
+            if not q.startswith("Boundary "):
+                return True
+            key = question_key(q)
+            if key not in unresolved:
+                return False
+            if key not in literals:
+                return True  # Missing counterpart.
+            literal = literals[key]
+            return q.startswith((f"{key} value {literal} ", f"{key} uses {literal} "))
 
         pm.open_questions[:] = [q for q in pm.open_questions if keep(q)]
         seen = {question_key(q) for q in pm.open_questions}
@@ -466,6 +468,10 @@ class ConversationEngine:
             if keep(q) and k not in seen:
                 pm.open_questions.append(q)
                 seen.add(k)
+
+        for q in pm.open_questions:
+            if q not in before and q.startswith("Rejected boundary entry"):
+                self.io.display(f"  {q}")
 
     def _boundary_findings(self):
         return validate_boundary_register(
@@ -511,12 +517,8 @@ class ConversationEngine:
             )
             raw = self._call_api(system, self._api_messages())
             display_text, model_update, _ = self._parse_response(raw)
-            self._add_message("assistant", raw)
-            self.session.round += 1
+            self._record_reply(raw, model_update, Phase.synthesize)
             self.io.display(f"\n{display_text}\n")
-            if model_update:
-                self._apply_model_update(model_update)
-            self.session_mgr.save(self.session)
             blocking = blocking_findings(self._boundary_findings())
             if not blocking:
                 return True
@@ -745,6 +747,16 @@ class ConversationEngine:
     def _add_message(self, role: str, content: str) -> None:
         self.session.conversation.append(Message(role=role, content=content))
         self.session.touch()
+
+    def _record_reply(
+        self, raw: str, model_update: dict, phase: Phase
+    ) -> None:
+        """Save a counted reply and its model changes before displaying it."""
+        self._add_message("assistant", raw)
+        self._increment_round(phase)
+        if model_update:
+            self._apply_model_update(model_update)
+        self.session_mgr.save(self.session)
 
     def _increment_round(self, phase: Phase) -> None:
         self.session.round += 1

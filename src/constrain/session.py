@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from .models import Phase, Posture, Session
 from .posture import select_posture
@@ -33,7 +36,7 @@ class SessionManager:
         self._sessions_dir.mkdir(parents=True, exist_ok=True)
 
         path = self._sessions_dir / f"{session.id}.json"
-        tmp = path.with_suffix(".json.tmp")
+        tmp = self._sessions_dir / f"{uuid4().hex}.json.tmp"
         try:
             tmp.write_text(session.model_dump_json(indent=2), encoding="utf-8")
             tmp.replace(path)
@@ -57,31 +60,36 @@ class SessionManager:
         except Exception as e:
             raise ValueError(f"Session file is corrupted: {e}") from e
 
-    def find_latest_incomplete(self) -> Session | None:
-        if not self._sessions_dir.exists():
-            return None
-        latest: Session | None = None
+    def _iter_sessions(self) -> Iterator[tuple[datetime, Session]]:
         for p in self._sessions_dir.glob("*.json"):
             try:
                 s = Session.model_validate_json(p.read_text(encoding="utf-8"))
             except Exception:
                 continue
-            if s.phase in (Phase.complete,):
+            try:
+                updated = datetime.fromisoformat(s.updated_at)
+            except ValueError:
+                # Keep sessions with opaque timestamps resumable, after dated ones.
+                updated = datetime.min.replace(tzinfo=timezone.utc)
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=timezone.utc)
+            yield updated, s
+
+    def find_latest_incomplete(self) -> Session | None:
+        latest: Session | None = None
+        latest_time: datetime | None = None
+        for updated, s in self._iter_sessions():
+            if s.phase == Phase.complete:
                 continue
-            if latest is None or s.updated_at > latest.updated_at:
+            if latest_time is None or updated > latest_time:
+                latest_time = updated
                 latest = s
         return latest
 
     def list_all(self) -> list[dict]:
-        if not self._sessions_dir.exists():
-            return []
         results = []
-        for p in self._sessions_dir.glob("*.json"):
-            try:
-                s = Session.model_validate_json(p.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            results.append({
+        for updated, s in self._iter_sessions():
+            summary = {
                 "id": s.id,
                 "phase": s.phase.value,
                 "posture": s.posture.value,
@@ -90,9 +98,10 @@ class SessionManager:
                 "understand_rounds": s.understand_rounds,
                 "challenge_rounds": s.challenge_rounds,
                 "is_complete": s.phase == Phase.complete,
-            })
-        results.sort(key=lambda r: r["updated_at"], reverse=True)
-        return results
+            }
+            results.append((updated, summary))
+        results.sort(key=lambda item: item[0], reverse=True)
+        return [summary for _, summary in results]
 
     def transition_phase(self, session: Session, to_phase: Phase) -> None:
         allowed = ALLOWED_TRANSITIONS.get(session.phase, [])
