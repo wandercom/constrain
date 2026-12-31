@@ -64,9 +64,13 @@ class SessionManager:
         for p in self._sessions_dir.glob("*.json"):
             try:
                 s = Session.model_validate_json(p.read_text(encoding="utf-8"))
-                updated = datetime.fromisoformat(s.updated_at)
             except Exception:
                 continue
+            try:
+                updated = datetime.fromisoformat(s.updated_at)
+            except ValueError:
+                # Keep sessions with opaque timestamps resumable, after dated ones.
+                updated = datetime.min.replace(tzinfo=timezone.utc)
             if updated.tzinfo is None:
                 updated = updated.replace(tzinfo=timezone.utc)
             yield updated, s
