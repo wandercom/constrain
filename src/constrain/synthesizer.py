@@ -98,6 +98,9 @@ def parse_synthesis_output(raw: str) -> SynthesisArtifacts:
     prompt_md = _extract(
         positions[0], _DELIMITERS[0], [positions[1], positions[2], positions[3], positions[4]]
     )
+    # Repeated headings alone don't satisfy the required prompt.
+    if not prompt_md.replace(_DELIMITERS[0], "").strip():
+        prompt_md = ""
     constraints_yaml = _extract(
         positions[1], _DELIMITERS[1], [positions[2], positions[3], positions[4]]
     )
@@ -130,6 +133,15 @@ def sanitize_yaml(content: str) -> str:
     # Strip markdown code fences
     content = re.sub(r'^```(?:yaml)?\s*\n', '', content, flags=re.MULTILINE)
     content = re.sub(r'^```\s*$', '', content, flags=re.MULTILINE)
+
+    # Lines inside literal or folded scalars can look like malformed mappings.
+    # Only attempt line-by-line repairs when the YAML syntax is invalid.
+    try:
+        for _ in yaml.parse(content):
+            pass
+        return content
+    except yaml.YAMLError:
+        pass
 
     lines = content.split('\n')
     fixed = []
