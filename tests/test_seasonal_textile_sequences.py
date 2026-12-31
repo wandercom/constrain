@@ -1,5 +1,6 @@
 """Offline synthesis and recovery for seasonal textile interviews."""
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from random import Random
 from unittest.mock import Mock
@@ -15,6 +16,7 @@ from constrain.models import Message, Phase, Posture, Session
 from constrain.session import SessionManager
 from constrain.synthesizer import validate_yaml_content
 
+START = datetime(2025, 1, 1, tzinfo=timezone.utc)
 SEASONS = ("Winter", "Summer")
 ANSWERS = {"Winter": "wool", "Summer": "linen"}
 SECTIONS = {
@@ -86,6 +88,10 @@ def _action(
         replies = [Completion(raw[:cut], "max_tokens", 8), raw[cut:]]
     calls = Mock(side_effect=replies)
     with pytest.MonkeyPatch.context() as patch:
+        # Order resume saves by action even if the wall clock stalls or goes backwards.
+        clock = Mock()
+        clock.now.return_value = START + timedelta(seconds=step)
+        patch.setattr("constrain.models.datetime", clock)
         patch.setattr(ConversationEngine, "_call_api", calls)
         result = CliRunner().invoke(cli, ["resume", session.id], input="\n")
 
@@ -144,6 +150,25 @@ def test_literal_notes_survive_validation() -> None:
     assert validate_yaml_content(text, "constraints.yaml") == {
         "notes": "Season: Winter: wool\nSeason: Summer: linen",
     }
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_resume_after_clock_change(
+    project: SessionManager, monkeypatch: pytest.MonkeyPatch, rollback: bool,
+) -> None:
+    # Seed 0 starts with a failure, a publication, then another failure.
+    clock = Mock()
+    monkeypatch.setattr("constrain.models.datetime", clock)
+    clock.now.return_value = START
+    _action(project, "missing constraints", SEASONS[::-1])
+    clock.now.return_value = START + timedelta(milliseconds=100)
+    _action(project, "literal", SEASONS[::-1], "Summer", 1)
+    clock.now.return_value = START + timedelta(milliseconds=200, seconds=-1 if rollback else 0)
+    _action(project, "failed repair", SEASONS[::-1], "Summer", 2)
+    latest = project.find_latest_incomplete()
+    assert latest is not None
+    assert latest.created_at == clock.now.return_value.isoformat()
+    assert [a["text"] for a in latest.synthesis_attempts] == [INVALID, INVALID]
 
 
 @pytest.mark.parametrize("seed", range(10))
