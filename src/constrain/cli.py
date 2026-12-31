@@ -738,9 +738,9 @@ def cmd_export(fmt):
         if not session.schema_hints_yaml:
             raise click.ClickException("No schema_hints.yaml in session. Cannot export ledger skeleton.")
         try:
-            sh = pyyaml.safe_load(session.schema_hints_yaml)
-        except pyyaml.YAMLError as e:
-            raise click.ClickException(f"Invalid schema_hints.yaml: {e}")
+            sh = validate_yaml_content(session.schema_hints_yaml, "schema_hints.yaml")
+        except ValueError as e:
+            raise click.ClickException(str(e))
 
         # Re-emit the schema_hints as the ledger skeleton
         ledger = {

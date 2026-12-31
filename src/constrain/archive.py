@@ -105,11 +105,11 @@ def extract_slug(path: Path) -> str:
 def _unique_dir(parent: Path, slug: str) -> Path:
     """Find a unique subdirectory: parent/slug, parent/slug-2, ..."""
     candidate = parent / slug
-    if not candidate.exists():
+    if not candidate.exists(follow_symlinks=False):
         return candidate
     for i in range(2, 10000):
         candidate = parent / f"{slug}-{i}"
-        if not candidate.exists():
+        if not candidate.exists(follow_symlinks=False):
             return candidate
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     return parent / f"{slug}-{ts}"
