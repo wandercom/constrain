@@ -98,6 +98,9 @@ def parse_synthesis_output(raw: str) -> SynthesisArtifacts:
     prompt_md = _extract(
         positions[0], _DELIMITERS[0], [positions[1], positions[2], positions[3], positions[4]]
     )
+    # Repeated headings alone don't satisfy the required prompt.
+    if not prompt_md.replace(_DELIMITERS[0], "").strip():
+        prompt_md = ""
     constraints_yaml = _extract(
         positions[1], _DELIMITERS[1], [positions[2], positions[3], positions[4]]
     )
@@ -131,18 +134,18 @@ def sanitize_yaml(content: str) -> str:
     content = re.sub(r'^```(?:yaml)?\s*\n', '', content, flags=re.MULTILINE)
     content = re.sub(r'^```\s*$', '', content, flags=re.MULTILINE)
 
-    lines = content.split('\n')
-    fixed = []
-    for line in lines:
-        stripped = line.lstrip()
+    lines = content.splitlines(keepends=True)
+    fixed = lines.copy()
+    for index, line in enumerate(lines):
+        body = line.rstrip('\r\n\x85\u2028\u2029')
+        stripped = body.lstrip()
         # Skip comments, blank lines, block scalars, list-only lines
         if not stripped or stripped.startswith('#') or stripped in ('|', '>', '|-', '>-'):
-            fixed.append(line)
             continue
 
         # Match YAML key-value lines: "  key: value"
         # Only fix lines where the VALUE portion contains an unquoted colon
-        m = re.match(r'^(\s*-?\s*)([A-Za-z_][A-Za-z0-9_]*):\s+(.+)$', line)
+        m = re.match(r'^(\s*-?\s*)([A-Za-z_][A-Za-z0-9_]*):\s+(.+)$', body)
         if m:
             indent, key, value = m.group(1), m.group(2), m.group(3)
             # Don't touch values that are already quoted, are numbers, booleans,
@@ -152,7 +155,6 @@ def sanitize_yaml(content: str) -> str:
                     value.startswith('&') or value.startswith('*') or
                     re.match(r'^(true|false|null|~|\d+\.?\d*([eE][+-]?\d+)?|0x[0-9a-fA-F]+)$',
                              value, re.IGNORECASE)):
-                fixed.append(line)
                 continue
 
             # A colon in a trailing comment is not part of the scalar.
@@ -162,12 +164,36 @@ def sanitize_yaml(content: str) -> str:
             # If the value contains a colon followed by space (or end), it needs quoting
             if re.search(r':\s|:$', value):
                 escaped = value.replace('\\', '\\\\').replace('"', '\\"')
-                fixed.append(f'{indent}{key}: "{escaped}"{suffix}')
-                continue
+                ending = line[len(body):]
+                fixed[index] = f'{indent}{key}: "{escaped}"{suffix}{ending}'
 
-        fixed.append(line)
+    if fixed == lines:
+        return content
 
-    return '\n'.join(fixed)
+    # Keep documents the validator already accepts. A syntax check alone
+    # would miss unknown tags such as "!Important:". Scalar constructors
+    # can also raise Python conversion errors outside the YAML hierarchy.
+    try:
+        yaml.safe_load(content)
+    except (yaml.YAMLError, ValueError, LookupError, AttributeError, OverflowError, RecursionError):
+        pass
+    else:
+        return content
+
+    # Scan after tentative repairs so an earlier unquoted colon cannot hide
+    # a literal or folded scalar. Restore its body from the original lines.
+    try:
+        for token in yaml.scan(''.join(fixed), Loader=yaml.SafeLoader):
+            if isinstance(token, yaml.tokens.ScalarToken) and token.style in ('|', '>'):
+                start = token.start_mark.line + 1
+                end = token.end_mark.line
+                if token.end_mark.column:  # Last line has no terminating newline.
+                    end += 1
+                fixed[start:end] = lines[start:end]
+    except yaml.YAMLError:
+        pass  # Validation will report any remaining syntax errors.
+
+    return ''.join(fixed)
 
 
 def validate_yaml_content(content: str, name: str) -> dict | list | None:
